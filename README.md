@@ -138,9 +138,9 @@ Measured in a Debian container with 3 processors and 2 GB, nginx in front, with 
 
 | | |
 |---|---|
-| Memory of gluepit | 3.7 MiB idle. 6.7 to 9.3 MiB with 64 connections held and 250 clients seen. In the 12 minutes: 6.2 MiB after 30 seconds, 8.1 MiB after 10 minutes, 7.8 MiB after 12 |
+| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen. In the soak of 12 minutes with 100 clients: 6.2 MiB after 30 seconds, 8.1 MiB after 10 minutes, 7.8 MiB after 12 |
 | Open files | 10 idle, 74 with 64 connections held, 10 again afterwards. Besides the sockets only the log |
-| Written to disk | its log lines only: 24 KiB for 100 clients |
+| Written to disk | its log lines only: 24 KiB for 100 clients. At most 120 alert lines a minute, the rest is counted |
 | Sent | 110 KB a second with the 64 connections full, 2 MiB at most to one client |
 | Trap connections | never more than 64 |
 | The web server | nginx logged none of the trapped requests, with the `access_log off` of `nginx.conf` |
@@ -149,7 +149,7 @@ The limits for one client were measured too: with `--max-bytes 1MiB` an agent re
 
 The worst case in bandwidth is about 10 GB a day, and it takes some 5,000 different caught addresses a day to get there.
 
-A flood of 12,000 unfinished requests in 12 seconds from one address was held to 128 connections, while 60 visitors and 60 sign-ins from another address all succeeded, the slowest in 7 ms.
+A flood of 12,000 unfinished requests in 12 seconds from one address that is not a named proxy was held to 128 connections, while 60 visitors and 60 sign-ins from another address all succeeded, the slowest in 6 ms. In front of a site, behind a server that ends TLS, 300 visitors on a page that takes 3 seconds were all served, with and without `--trusted-proxy`, and the site saw each visitor's address.
 
 ## The alert
 
