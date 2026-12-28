@@ -7,7 +7,7 @@ RUN cargo build --release --locked
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends chromium curl wget nginx caddy python3 procps iproute2 ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/gluepit /usr/local/bin/gluepit
-COPY lab/inside.sh lab/agent.sh lab/flood.py /lab/
+COPY lab/inside.sh lab/soak.sh lab/agent.sh lab/flood.py /lab/
 RUN useradd --create-home lab
 USER lab
 ENTRYPOINT ["/bin/bash", "/lab/inside.sh"]

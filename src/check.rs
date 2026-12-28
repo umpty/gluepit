@@ -55,8 +55,14 @@ impl Report {
         _ = writeln!(out, "bait  {}\nnote  {}\n", self.bait, self.note);
         for visitor in &self.visitors {
             _ = writeln!(out, "{}", visitor.name);
+            let width = visitor
+                .steps
+                .iter()
+                .map(|step| step.request.len())
+                .max()
+                .unwrap_or(0);
             for step in &visitor.steps {
-                _ = writeln!(out, "  {:<34} {}", step.request, step.answer);
+                _ = writeln!(out, "  {:<width$}  {}", step.request, step.answer);
             }
             let result = match (visitor.caught, visitor.right) {
                 (true, true) => "caught",

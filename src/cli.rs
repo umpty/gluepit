@@ -458,7 +458,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         Arc::clone(&notifier),
         serve.verbose,
     ));
-    let (connections, file_limit) = std::fs::read_to_string("/proc/self/limits")
+    let (connections, file_limit) = fs::read_to_string("/proc/self/limits")
         .map_or((serve.max_connections, None), |limits| {
             server::connection_room(serve.max_connections, &limits)
         });

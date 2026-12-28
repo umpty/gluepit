@@ -215,7 +215,7 @@ mod tests {
             "a b",
             "a?b",
             &"a".repeat(65),
-            "caf\u{e9}",
+            "na\u{ef}ve",
         ] {
             assert!(Layout::new(bad, &key).is_err(), "{bad}");
         }

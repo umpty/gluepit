@@ -81,17 +81,17 @@ touch "$L/marker"
 cp "$L/files/nginx.conf" "$L/nginx-lab.conf"
 nginx -c "$L/nginx.conf" -e "$L/nginx-error.log" -s reload
 sleep 1
-alog_before=$(stat -c %s "$L/a.log")
+log_before=$(stat -c %s "$L/a.log")
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1 2>"$L/b.err" &
 sleep 1
 gpid=$(pgrep -u "$(id -u)" -f 'gluepit serve' | head -1)
 maxconns=0
 sample() {
-  local rss hwm fds thr wr nrss disk rx r200 r503 conns
+  local rss hwm fds nthreads wr nrss disk rx r200 r503 conns
   rss=$(awk '/VmRSS/{print $2}' /proc/"$gpid"/status)
   hwm=$(awk '/VmHWM/{print $2}' /proc/"$gpid"/status)
   fds=$(ls /proc/"$gpid"/fd | wc -l)
-  thr=$(awk '/Threads/{print $2}' /proc/"$gpid"/status)
+  nthreads=$(awk '/Threads/{print $2}' /proc/"$gpid"/status)
   wr=$(awk '/^write_bytes/{print $2}' /proc/"$gpid"/io)
   nrss=0
   for p in $(pgrep -u "$(id -u)" nginx); do nrss=$((nrss + $(awk '/VmRSS/{print $2}' /proc/"$p"/status))); done
@@ -100,7 +100,7 @@ sample() {
   r503=$(cat "$L"/agents/*.out 2>/dev/null | awk '$1==503{n++} END{print n+0}')
   conns=$(ss -tn state established '( sport = :8099 )' 2>/dev/null | tail -n +2 | wc -l)
   [ "$conns" -gt "$maxconns" ] && maxconns=$conns
-  printf '%-9s gluepit rss=%6s KiB peak=%6s KiB fds=%4s threads=%3s written=%s B | nginx rss=%6s KiB | agents got %s B in %s pages, %s x 503 | trap connections=%s\n' "$1" "$rss" "$hwm" "$fds" "$thr" "$wr" "$nrss" "$rx" "$r200" "$r503" "$conns"
+  printf '%-9s gluepit rss=%6s KiB peak=%6s KiB fds=%4s threads=%3s written=%s B | nginx rss=%6s KiB | agents got %s B in %s pages, %s x 503 | trap connections=%s\n' "$1" "$rss" "$hwm" "$fds" "$nthreads" "$wr" "$nrss" "$rx" "$r200" "$r503" "$conns"
 }
 sample idle
 echo "starting 100 agents with two connections each, one address per agent: 200 trap connections asked for, 64 allowed"
@@ -131,7 +131,7 @@ ok "the agents were in the trap" '[ "$(cat "$L"/agents/*.out | awk '"'"'$1==200{
 ok "never more than 64 trap connections at once (most seen: $maxconns)" '[ "$maxconns" -le 64 ]'
 echo "info  log of gluepit after all of it: $(stat -c %s "$L/b.err") bytes, $(wc -l <"$L/b.err") lines"
 ok "gluepit logged one alert per agent address and nothing per request" '[ "$(count ": caught " "$L/b.err")" = 250 ] && [ "$(wc -l <"$L/b.err")" -lt 270 ]'
-ok "nginx logged none of the trapped requests (access_log off in the file)" '[ "$(stat -c %s "$L/a.log")" = "$alog_before" ]'
+ok "nginx logged none of the trapped requests (access_log off in the file)" '[ "$(stat -c %s "$L/a.log")" = "$log_before" ]'
 stop_all
 
 echo
@@ -171,19 +171,16 @@ fpid=$!
 sleep 3
 bad=0
 slowest=0
+held=0
 for i in $(seq 1 60); do
+  now=$(ss -tn state established '( sport = :8080 )' | awk 'NR>1{split($4,a,":"); print a[1]}' | grep -c '^127.0.0.2$')
+  [ "$now" -gt "$held" ] && held=$now
   out=$(curl -s -o /dev/null -w '%{http_code} %{time_total}' --interface 127.0.0.3 http://127.0.0.1:8080/)
   login=$(curl -s -d user=a -w '%{http_code}' -o /dev/null --interface 127.0.0.3 http://127.0.0.1:8080/login)
   [ "${out%% *}" = 200 ] && [ "$login" = 200 ] || bad=$((bad + 1))
   t=${out##* }
   slowest=$(awk -v a="$slowest" -v b="$t" 'BEGIN{print (b > a) ? b : a}')
   sleep 0.1
-done
-held=0
-for i in 1 2 3 4 5; do
-  now=$(ss -tn state established '( sport = :8080 )' | awk 'NR>1{split($4,a,":"); print a[1]}' | grep -c '^127.0.0.2$')
-  [ "$now" -gt "$held" ] && held=$now
-  sleep 0.5
 done
 echo "info  most connections held from the flooding address at once: $held (limit 128); gluepit rss $(awk '/VmRSS/{print $2}' /proc/"$gpid"/status) KiB, fds $(ls /proc/"$gpid"/fd | wc -l)"
 wait "$fpid"
