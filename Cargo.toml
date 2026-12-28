@@ -8,6 +8,21 @@ license = "MIT"
 repository = "https://github.com/umpty/gluepit"
 
 [dependencies]
+blake3 = "1.8.9"
+bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "wrap_help"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "client-legacy", "http1", "server", "server-graceful"] }
+lru = "0.19.2"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "time", "macros", "signal", "io-util", "sync"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json"] }
 
 [lints.rust]
 unsafe_code = "deny"
@@ -42,3 +57,7 @@ must_use_candidate = "allow"
 codegen-units = 1
 lto = "thin"
 strip = "debuginfo"
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile = "3.27.0"

@@ -1,15 +1,16 @@
 #![forbid(unsafe_code)]
 
-pub fn greet(name: &str) -> String {
-    format!("hello, {name}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn greets() {
-        assert_eq!(greet("world"), "hello, world");
-    }
-}
+pub mod alert;
+pub mod check;
+pub mod cli;
+pub mod clients;
+pub mod files;
+pub mod key;
+pub mod page;
+pub mod peer;
+pub mod robots;
+pub mod route;
+pub mod server;
+pub mod text;
+pub mod trap;
+pub mod watch;
