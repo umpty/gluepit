@@ -26,7 +26,7 @@ impl Default for Limits {
             bytes: 2 * 1024 * 1024,
             time: Duration::from_mins(15),
             connections: 2,
-            trap_connections: 256,
+            trap_connections: 64,
             table: 50_000,
         }
     }

@@ -167,7 +167,7 @@ struct Serve {
     #[arg(long, default_value_t = 2, value_name = "COUNT")]
     max_client_connections: u32,
     /// Most trap connections at once in all
-    #[arg(long, default_value_t = 256, value_name = "COUNT")]
+    #[arg(long, default_value_t = 64, value_name = "COUNT")]
     max_trap_connections: usize,
     /// Most connections at once in all
     #[arg(long, default_value_t = 4096, value_name = "COUNT")]
