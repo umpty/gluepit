@@ -302,9 +302,9 @@ mod tests {
         let clients = Clients::new(small());
         let now = Instant::now();
         clients.bait(id(1), now);
-        let later = now + BAIT_WINDOW - Duration::from_secs(60);
+        let later = now + Duration::from_mins(59);
         assert!(!clients.bait(id(1), later));
-        let note = later + Duration::from_secs(120);
+        let note = later + Duration::from_mins(2);
         assert!(matches!(clients.enter(id(1), note), Enter::Caught { .. }));
     }
 

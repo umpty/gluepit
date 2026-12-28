@@ -60,7 +60,7 @@ agent without permission
 
 Three things go on your site, all in `gluepit-files/`:
 
-1. The lines of `robots.txt` into your robots.txt.
+1. The lines of `robots.txt` into your robots.txt. When it has a `User-agent: *` group already, the `Disallow` line goes into that group: `gluepit check --robots robots.txt` tells you whether every crawler is held off.
 2. The link of `bait.html` into a page. A person never sees it.
 3. The bait folder, `/backup-archive/`, sent to gluepit. Choose another name with `--bait` when your site has such a folder: gluepit answers the bait folder itself and never hands it on.
 
