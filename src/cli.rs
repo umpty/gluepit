@@ -484,6 +484,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         .build()
         .map_err(|error| Failure::new(FAILED, error.to_string()))?;
     let code = runtime.block_on(async {
+        let mut signals = Signals::install().map_err(|error| Failure::new(FAILED, error.to_string()))?;
         let listener = tokio::net::TcpListener::bind(serve.listen)
             .await
             .map_err(|error| Failure::new(FAILED, format!("cannot listen on {}: {error}", serve.listen)))?;
@@ -499,12 +500,11 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
                 _ = writeln!(err, "gluepit: the client address is the address of the connection: behind a CDN or proxy it may be the proxy's, name it with --trusted-proxy");
             }
         }
-        let signal = wait_for_signal();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(server::run(listener, trap, settings, Some(log), async move {
             _ = receiver.await;
         }));
-        let code = signal.await;
+        let code = signals.wait().await;
         _ = sender.send(());
         let finished = server.await;
         notifier.finish();
@@ -517,20 +517,40 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
     Ok(code)
 }
 
-async fn wait_for_signal() -> u8 {
-    #[cfg(unix)]
-    {
+#[cfg(unix)]
+struct Signals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn install() -> io::Result<Self> {
         use tokio::signal::unix::{SignalKind, signal};
-        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
-            return tokio::signal::ctrl_c().await.map_or(FAILED, |()| 130);
-        };
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn wait(&mut self) -> u8 {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => 130,
-            _ = terminate.recv() => 143,
+            _ = self.interrupt.recv() => 130,
+            _ = self.terminate.recv() => 143,
         }
     }
-    #[cfg(not(unix))]
-    {
+}
+
+#[cfg(not(unix))]
+struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    fn install() -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    async fn wait(&mut self) -> u8 {
         tokio::signal::ctrl_c().await.map_or(FAILED, |()| 130)
     }
 }

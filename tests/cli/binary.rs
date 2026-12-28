@@ -544,10 +544,7 @@ fn serve_in_front_of_a_site_forwards_everything_else() {
     server.stop("TERM");
 }
 
-#[test]
-fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
-    let env = Env::new();
-    env.init();
+fn hook_server() -> (String, Receiver<String>) {
     let hook = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://{}/hook/secret-path-token",
@@ -576,15 +573,18 @@ fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
             _ = sender.send(String::from_utf8_lossy(&data).into_owned());
         }
     });
-    let server = Running::start(&env, &["--drip", "0s"], &[("GLUEPIT_WEBHOOK", &url)]);
+    (url, received)
+}
+
+fn catch_one(env: &Env, server: &Running) {
     server.get("/backup-archive/");
     let note = env.note();
     for _ in 0..4 {
         server.get(&note);
     }
-    let request = received
-        .recv_timeout(Duration::from_secs(20))
-        .expect("no webhook");
+}
+
+fn check_webhook(request: &str, server: &Running, received: &Receiver<String>) {
     assert!(
         request.starts_with("POST /hook/secret-path-token HTTP/1.1"),
         "{request}"
@@ -605,7 +605,78 @@ fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
     );
     let line = server.line_with("caught ");
     assert!(!line.contains("secret-path-token"));
+}
+
+#[test]
+fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
+    let env = Env::new();
+    env.init();
+    let (url, received) = hook_server();
+    let server = Running::start(&env, &["--drip", "0s"], &[("GLUEPIT_WEBHOOK", &url)]);
+    catch_one(&env, &server);
+    let request = received
+        .recv_timeout(Duration::from_secs(20))
+        .expect("no webhook");
+    check_webhook(&request, &server, &received);
     server.stop("TERM");
+}
+
+#[test]
+fn the_webhook_address_can_come_from_a_file_that_only_the_owner_reads() {
+    let env = Env::new();
+    env.init();
+    let (url, received) = hook_server();
+    let file = env.path("webhook");
+    fs::write(&file, format!("{url}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let server = Running::start(
+        &env,
+        &["--drip", "0s", "--webhook-file", file.to_str().unwrap()],
+        &[("GLUEPIT_WEBHOOK", "http://unused.invalid/")],
+    );
+    catch_one(&env, &server);
+    let request = received
+        .recv_timeout(Duration::from_secs(20))
+        .expect("no webhook");
+    check_webhook(&request, &server, &received);
+    server.stop("TERM");
+}
+
+#[test]
+fn watch_sends_the_webhook_too() {
+    let env = Env::new();
+    env.init();
+    let (url, received) = hook_server();
+    let note = env.note();
+    let log = env.path("access.log");
+    fs::write(
+        &log,
+        [
+            log_line("198.51.100.1", "/backup-archive/"),
+            log_line("198.51.100.1", &note),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let output = env
+        .command(&["watch", "--quiet", log.to_str().unwrap()])
+        .env("GLUEPIT_WEBHOOK", &url)
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 1);
+    let request = received
+        .recv_timeout(Duration::from_secs(20))
+        .expect("no webhook");
+    let body: serde_json::Value =
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        (body["address"].as_str(), body["address_source"].as_str()),
+        (Some("198.51.100.1"), Some("log"))
+    );
 }
 
 #[test]

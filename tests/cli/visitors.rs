@@ -471,3 +471,36 @@ async fn a_caught_agent_is_not_blocked_and_is_not_fed_false_pages() {
     assert_eq!(get(site.addr, "/error").await.status, 500);
     site.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_in_the_trap_cannot_inject_markup_and_the_pages_lock_themselves_down() {
+    let (site, _) = with_site().await;
+    let bait = get(site.addr, "/backup-archive/").await;
+    assert_eq!(
+        bait.header("content-security-policy"),
+        Some("default-src 'none'; frame-ancestors 'none'")
+    );
+    let note = site.note();
+    let trap = get(
+        site.addr,
+        &format!("{note}%3Cscript%3Ealert(1)%3C/script%3E/"),
+    )
+    .await;
+    assert_eq!(trap.status, 200);
+    let text = trap.text();
+    assert!(
+        !text.contains("<script>") && text.contains("&lt;script&gt;"),
+        "{text}"
+    );
+    assert_eq!(
+        trap.header("content-security-policy"),
+        Some("default-src 'none'; frame-ancestors 'none'")
+    );
+    let moved = get(site.addr, &format!("{note}a%20b%C3%A9")).await;
+    assert_eq!(moved.status, 301);
+    assert_eq!(
+        moved.header("location"),
+        Some(format!("{note}a%20b%C3%A9/").as_str())
+    );
+    site.stop().await;
+}

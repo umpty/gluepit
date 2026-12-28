@@ -28,6 +28,8 @@ use crate::page::{self, Status};
 use crate::peer::Proxies;
 use crate::trap::{Ask, Decision, Trap};
 
+const LOCKED_DOWN: &str = "default-src 'none'; frame-ancestors 'none'";
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
 
@@ -258,6 +260,10 @@ fn respond(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Re
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(LOCKED_DOWN),
+    );
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     response
 }
@@ -339,7 +345,8 @@ async fn handle(
             } else {
                 drop(guard);
                 let mut response = closing(plain(StatusCode::MOVED_PERMANENTLY, ""));
-                if let Ok(location) = HeaderValue::from_str(&format!("{path}/")) {
+                if let Ok(location) = HeaderValue::from_str(&page::encode_path(&format!("{path}/")))
+                {
                     response.headers_mut().insert(header::LOCATION, location);
                 }
                 response
@@ -371,6 +378,10 @@ fn trap_page(state: &State, path: &str, guard: Guard) -> Response<Body> {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(LOCKED_DOWN),
     );
     response
 }

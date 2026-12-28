@@ -89,6 +89,34 @@ pub fn robots_lines(layout: &Layout) -> String {
     format!("User-agent: *\nDisallow: {}\n", layout.bait())
 }
 
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn encode_path(path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(byte));
+        } else {
+            _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 pub fn listing(key: &Key, path: &str) -> impl Iterator<Item = Bytes> + use<> {
     let key = key.clone();
     let folder = if path.ends_with('/') {
@@ -96,13 +124,14 @@ pub fn listing(key: &Key, path: &str) -> impl Iterator<Item = Bytes> + use<> {
     } else {
         format!("{path}/")
     };
+    let shown = escape(&folder);
     let mut next = 0usize;
     let mut stage = 0u8;
     std::iter::from_fn(move || match stage {
         0 => {
             stage = 1;
             Some(Bytes::from(format!(
-                "<!DOCTYPE html>\n<html><head><title>Index of {folder}</title></head>\n<body>\n<h1>Index of {folder}</h1><hr><pre><a href=\"../\">../</a>\n"
+                "<!DOCTYPE html>\n<html><head><title>Index of {shown}</title></head>\n<body>\n<h1>Index of {shown}</h1><hr><pre><a href=\"../\">../</a>\n"
             )))
         }
         1 => {
@@ -164,6 +193,18 @@ mod tests {
         assert_eq!(one.matches("<a href=").count(), ENTRIES + 1);
         assert!(one.starts_with("<!DOCTYPE html>"));
         assert!(one.ends_with("</html>\n"));
+    }
+
+    #[test]
+    fn a_path_is_never_written_into_the_page_as_markup() {
+        let page = render("/a/<script>alert(1)</script>/\"onload='x'/&amp;/");
+        assert!(
+            !page.contains("<script>") && !page.contains("onload='x'"),
+            "{page}"
+        );
+        assert!(page.contains("&lt;script&gt;") && page.contains("&amp;amp;"));
+        assert_eq!(escape("a&b<c>\"'"), "a&amp;b&lt;c&gt;&quot;&#39;");
+        assert_eq!(encode_path("/a b/\u{e9}<x>?"), "/a%20b/%C3%A9%3Cx%3E%3F");
     }
 
     #[test]

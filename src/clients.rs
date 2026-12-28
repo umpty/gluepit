@@ -136,6 +136,9 @@ impl Clients {
         if let Some(entry) = table.get_mut(&id)
             && now.saturating_duration_since(entry.since) < MEMORY
         {
+            if matches!(entry.stage, Stage::Baited) {
+                entry.since = now;
+            }
             return false;
         }
         table.put(
@@ -292,6 +295,17 @@ mod tests {
             panic!("not caught");
         };
         assert!(!first);
+    }
+
+    #[test]
+    fn asking_for_the_bait_again_keeps_it_fresh() {
+        let clients = Clients::new(small());
+        let now = Instant::now();
+        clients.bait(id(1), now);
+        let later = now + BAIT_WINDOW - Duration::from_secs(60);
+        assert!(!clients.bait(id(1), later));
+        let note = later + Duration::from_secs(120);
+        assert!(matches!(clients.enter(id(1), note), Enter::Caught { .. }));
     }
 
     #[test]
