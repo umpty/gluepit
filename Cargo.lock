@@ -363,6 +363,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "lru",
+ "rustix",
  "serde_json",
  "tempfile",
  "thiserror",

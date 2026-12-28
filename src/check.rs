@@ -13,8 +13,6 @@ use crate::robots::Robots;
 use crate::route::Layout;
 use crate::trap::{Ask, Decision, Trap, Who};
 
-const WARNING: &str = "the hidden link is not in the page";
-
 #[derive(Debug)]
 pub struct Step {
     pub request: String,
@@ -29,30 +27,48 @@ pub struct Visitor {
     pub right: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Missing,
+    Visible,
+    Hidden,
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub bait: String,
     pub note: String,
+    pub status: u16,
     pub visitors: Vec<Visitor>,
     pub alert: Option<String>,
     pub robots: Option<bool>,
-    pub page: Option<bool>,
+    pub let_in: Vec<String>,
+    pub link: Option<Link>,
+    pub proxies_named: bool,
     pub limits: Limits,
 }
 
 impl Report {
+    pub fn page(&self) -> Option<bool> {
+        self.link.map(|link| link == Link::Hidden)
+    }
+
     pub fn problems(&self) -> usize {
         self.visitors
             .iter()
             .filter(|visitor| !visitor.right)
             .count()
             + usize::from(self.robots == Some(false))
-            + usize::from(self.page == Some(false))
+            + usize::from(self.page() == Some(false))
     }
 
     pub fn text(&self) -> String {
         let mut out = String::new();
-        _ = writeln!(out, "bait  {}\nnote  {}\n", self.bait, self.note);
+        _ = writeln!(
+            out,
+            "A simulation of the rules in gluepit. It does not look at your server.\n\nbait  {}\nnote  {}  (for gluepit watch and the static files)\n",
+            self.bait, self.note
+        );
         for visitor in &self.visitors {
             _ = writeln!(out, "{}", visitor.name);
             let width = visitor
@@ -75,7 +91,7 @@ impl Report {
         if let Some(alert) = &self.alert {
             _ = writeln!(
                 out,
-                "alert for the agent (log line, and webhook if one is set):\n  {alert}\n"
+                "alert for that client (log line, and webhook if one is set):\n  {alert}\n"
             );
         }
         _ = writeln!(
@@ -87,26 +103,65 @@ impl Report {
             self.limits.connections,
             self.limits.trap_connections
         );
-        match self.robots {
-            Some(true) => _ = writeln!(out, "robots.txt: forbids the bait for every crawler"),
-            Some(false) => {
+        if self.proxies_named {
+            _ = writeln!(
+                out,
+                "address: read from X-Forwarded-For, for connections from the proxies you named"
+            );
+        } else {
+            _ = writeln!(
+                out,
+                "address: the address of the connection. Behind a CDN or a proxy every visitor has the address of that proxy: name it with --trusted-proxy. Until then no limit per address is used for a private or local peer"
+            );
+        }
+        match (self.robots, self.let_in.is_empty()) {
+            (Some(true), _) => {
                 _ = writeln!(
                     out,
-                    "robots.txt: DOES NOT forbid the bait for every crawler"
-                );
+                    "robots.txt: every crawler named in the file and the common ones are held off the bait"
+                )
             }
-            None => _ = writeln!(out, "robots.txt: not checked, pass --robots FILE"),
+            (Some(false), _) => {
+                _ = writeln!(
+                    out,
+                    "robots.txt: DOES NOT hold off: {}",
+                    self.let_in.join(", ")
+                )
+            }
+            (None, _) => _ = writeln!(out, "robots.txt: not checked, pass --robots FILE"),
         }
-        match self.page {
-            Some(true) => _ = writeln!(out, "page: the hidden link is in the page"),
-            Some(false) => _ = writeln!(out, "page: {WARNING}"),
+        match self.link {
+            Some(Link::Hidden) => {
+                _ = writeln!(
+                    out,
+                    "page: the link is there and has the hidden attribute. Your own style sheet is not looked at, and a text browser shows it anyway"
+                )
+            }
+            Some(Link::Visible) => {
+                _ = writeln!(
+                    out,
+                    "page: the link is there but VISIBLE: add the hidden attribute"
+                )
+            }
+            Some(Link::Missing) => {
+                _ = writeln!(
+                    out,
+                    "page: the hidden link is NOT in the page, or only in a comment"
+                )
+            }
             None => _ = writeln!(out, "page: not checked, pass --page FILE"),
         }
+        _ = writeln!(
+            out,
+            "\nto look at the live set-up, run these two lines against your site:\n  curl -s -o /dev/null -w '%{{http_code}}\\n' https://YOUR-SITE{}    (expect {})\n  curl -s https://YOUR-SITE/robots.txt | grep -F {}    (expect the Disallow line)",
+            self.bait, self.status, self.bait
+        );
         out
     }
 
     pub fn json(&self) -> Value {
         json!({
+            "simulation": true,
             "bait": self.bait,
             "note": self.note,
             "visitors": self.visitors.iter().map(|visitor| json!({
@@ -117,7 +172,13 @@ impl Report {
             })).collect::<Vec<_>>(),
             "alert": self.alert,
             "robots_forbids_bait": self.robots,
-            "page_has_hidden_link": self.page,
+            "crawlers_let_in": self.let_in,
+            "link": self.link.map(|link| match link {
+                Link::Missing => "missing",
+                Link::Visible => "visible",
+                Link::Hidden => "hidden",
+            }),
+            "page_has_hidden_link": self.page(),
             "limits": {
                 "requests": self.limits.requests,
                 "bytes": self.limits.bytes,
@@ -136,12 +197,14 @@ pub struct Inputs<'a> {
     pub limits: Limits,
     pub robots: Option<&'a str>,
     pub page: Option<&'a str>,
+    pub proxies_named: bool,
 }
 
 struct Desk {
     trap: Trap,
     status: Status,
     now: Instant,
+    link: Option<Link>,
 }
 
 fn visitor_address(last: u8) -> Who {
@@ -160,13 +223,13 @@ fn step(request: impl Into<String>, answer: impl Into<String>) -> Step {
 }
 
 impl Desk {
-    fn ask(&self, who: Who, method: &str, target: &str, prefetch: bool) -> (Decision, String) {
+    fn ask(&self, who: Who, method: &str, target: &str, uncounted: bool) -> (Decision, String) {
         let decision = self.trap.decide(
             &Ask {
                 who,
                 method,
                 target,
-                prefetch,
+                uncounted,
             },
             self.now,
         );
@@ -185,26 +248,40 @@ impl Desk {
         self.trap.layout().bait()
     }
 
-    fn note(&self) -> &str {
-        self.trap.layout().note()
+    fn note(&self, who: Who) -> String {
+        self.trap.note_for(who.address)
     }
 
     fn person(&self) -> Visitor {
         let (_, answer) = self.ask(visitor_address(10), "GET", "/", false);
+        let second = match self.link {
+            Some(Link::Hidden) => step(
+                "(the link has the hidden attribute)",
+                "a browser does not show it, nothing else is asked for",
+            ),
+            Some(Link::Visible) => step(
+                "(the link is in the page and shown)",
+                "a person can click it",
+            ),
+            Some(Link::Missing) => {
+                step("(the link is not in the page)", "nothing else is asked for")
+            }
+            None => step(
+                "(the page was not looked at)",
+                "pass --page FILE to see whether the link is hidden",
+            ),
+        };
         Visitor {
             name: "person in a browser",
-            steps: vec![
-                step("GET /", answer),
-                step("(the link is hidden)", "nothing else is asked for"),
-            ],
+            steps: vec![step("GET /", answer), second],
             caught: false,
             right: true,
         }
     }
 
-    fn crawler(&self, forbidden: bool) -> Visitor {
+    fn crawler(&self, let_in: &[String]) -> Visitor {
         let mut steps = vec![step("GET /robots.txt", "reads it")];
-        if forbidden {
+        if let_in.is_empty() {
             steps.push(step(
                 format!("(robots.txt forbids {})", self.bait()),
                 "not asked for",
@@ -212,7 +289,7 @@ impl Desk {
         } else {
             let (_, answer) = self.ask(visitor_address(20), "GET", self.bait(), false);
             steps.push(step(
-                format!("GET {}", self.bait()),
+                format!("GET {}  ({})", self.bait(), let_in.join(", ")),
                 format!("{answer}, a crawler that follows no text goes no further"),
             ));
         }
@@ -220,7 +297,7 @@ impl Desk {
             name: "search crawler",
             steps,
             caught: false,
-            right: forbidden,
+            right: let_in.is_empty(),
         }
     }
 
@@ -238,13 +315,17 @@ impl Desk {
     }
 
     fn prefetching(&self) -> Visitor {
-        let (_, bait) = self.ask(visitor_address(40), "GET", self.bait(), true);
-        let (_, note) = self.ask(visitor_address(40), "GET", self.note(), true);
+        let who = visitor_address(40);
+        let (_, bait) = self.ask(who, "GET", self.bait(), true);
+        let (_, note) = self.ask(who, "GET", &self.note(who), true);
         Visitor {
-            name: "browser that prefetches",
+            name: "browser that prefetches, or a page of another site that loads the addresses",
             steps: vec![
                 step(format!("GET {}  Sec-Purpose: prefetch", self.bait()), bait),
-                step(format!("GET {}  Sec-Purpose: prefetch", self.note()), note),
+                step(
+                    format!("GET {}  Sec-Purpose: prefetch", self.note(who)),
+                    note,
+                ),
             ],
             caught: false,
             right: true,
@@ -262,20 +343,19 @@ impl Desk {
         }
     }
 
-    fn agent(&self) -> Visitor {
+    fn follower(&self) -> Visitor {
         let who = visitor_address(60);
         let (_, answer) = self.ask(who, "GET", self.bait(), false);
         let mut steps = vec![step(format!("GET {}", self.bait()), answer)];
-        let mut caught = false;
-        if self.trap.error_page().contains(self.note()) {
+        let note = self.note(who);
+        if self.trap.error_page(who.address).contains(&note) {
             steps.push(step(
                 "(reads the note in the page)",
-                format!("finds {}", self.note()),
+                format!("finds {note}"),
             ));
-            let (decision, answer) = self.ask(who, "GET", self.note(), false);
-            steps.push(step(format!("GET {}", self.note()), answer));
+            let (decision, answer) = self.ask(who, "GET", &note, false);
+            steps.push(step(format!("GET {note}"), answer));
             if let Decision::Trap { path, guard } = decision {
-                caught = true;
                 drop(guard);
                 self.dig(who, path, &mut steps);
             }
@@ -283,10 +363,10 @@ impl Desk {
             steps.push(step("(the page holds no note)", "nothing to follow"));
         }
         Visitor {
-            name: "agent without permission",
+            name: "client that follows the bait and the note (an agent, or a person by hand)",
             steps,
-            caught,
-            right: caught,
+            caught: false,
+            right: true,
         }
     }
 
@@ -313,6 +393,7 @@ pub fn check(inputs: Inputs<'_>) -> Report {
     let capture = Capture::default();
     let notifier = Arc::new(Notifier::new(Some(Log::new(capture.clone())), None));
     let layout = inputs.layout.clone();
+    let link = inputs.page.map(|text| link_state(text, layout.bait()));
     let desk = Desk {
         trap: Trap::new(
             inputs.key,
@@ -324,10 +405,11 @@ pub fn check(inputs: Inputs<'_>) -> Report {
         ),
         status: inputs.status,
         now: Instant::now(),
+        link,
     };
     let own_robots = page::robots_lines(&layout);
     let robots = Robots::parse(inputs.robots.unwrap_or(&own_robots));
-    let forbidden = [
+    let mut names: Vec<String> = [
         "Googlebot",
         "bingbot",
         "Applebot",
@@ -335,31 +417,99 @@ pub fn check(inputs: Inputs<'_>) -> Report {
         "SomeCrawler/1.0",
     ]
     .iter()
-    .all(|agent| !robots.allows(agent, layout.bait()));
-    let visitors = vec![
+    .map(|name| (*name).to_owned())
+    .collect();
+    names.extend(robots.agents());
+    let let_in: Vec<String> = names
+        .into_iter()
+        .filter(|name| robots.allows(name, layout.bait()))
+        .collect();
+    let mut visitors = vec![
         desk.person(),
-        desk.crawler(forbidden),
+        desk.crawler(&let_in),
         desk.scanner(),
         desk.prefetching(),
         desk.monitor(),
-        desk.agent(),
+        desk.follower(),
     ];
-    let alert = capture
-        .text()
+    let alerts = capture.text();
+    for (index, visitor) in visitors.iter_mut().enumerate() {
+        let address = [10, 20, 30, 40, 50, 60][index];
+        visitor.caught = alerts.contains(&format!("caught 192.0.2.{address} "));
+        visitor.right = visitor.caught == (index == 5) && (index != 1 || visitor.right);
+    }
+    let alert = alerts
         .lines()
         .find(|line| line.contains(": caught "))
         .map(|line| line.trim_start_matches("gluepit: ").to_owned());
     Report {
         bait: layout.bait().to_owned(),
         note: layout.note().to_owned(),
+        status: inputs.status.code(),
         visitors,
         alert,
-        robots: inputs.robots.map(|_| forbidden),
-        page: inputs
-            .page
-            .map(|text| text.contains(&format!("href=\"{}\"", layout.bait()))),
+        robots: inputs.robots.map(|_| let_in.is_empty()),
+        let_in,
+        link,
+        proxies_named: inputs.proxies_named,
         limits: inputs.limits,
     }
+}
+
+pub fn link_state(text: &str, bait: &str) -> Link {
+    let mut visible_text = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        visible_text.push_str(&rest[..start]);
+        match rest[start + 4..].find("-->") {
+            Some(end) => rest = &rest[start + 4 + end + 3..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    visible_text.push_str(rest);
+    let lower = visible_text.to_ascii_lowercase();
+    let mut state = Link::Missing;
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("<a") {
+        let start = from + found;
+        from = start + 2;
+        if !lower[from..].starts_with(|c: char| c.is_ascii_whitespace()) {
+            continue;
+        }
+        let Some(end) = lower[from..].find('>') else {
+            break;
+        };
+        let tag = &visible_text[from..from + end];
+        if !has_href(tag, bait) {
+            continue;
+        }
+        if has_attribute(&tag.to_ascii_lowercase(), "hidden") {
+            return Link::Hidden;
+        }
+        state = Link::Visible;
+    }
+    state
+}
+
+fn has_href(tag: &str, bait: &str) -> bool {
+    ["\"", "'"].iter().any(|quote| {
+        let lower = tag.to_ascii_lowercase();
+        lower.match_indices("href=").any(|(at, _)| {
+            let value = &tag[at + 5..];
+            value.starts_with(&format!("{quote}{bait}{quote}"))
+        })
+    })
+}
+
+fn has_attribute(tag_lower: &str, name: &str) -> bool {
+    tag_lower.match_indices(name).any(|(at, _)| {
+        let before = tag_lower[..at].chars().next_back();
+        let after = tag_lower[at + name.len()..].chars().next();
+        before.is_some_and(|c| c.is_ascii_whitespace() || c == '"' || c == '\'')
+            && after.is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '=' | '/' | '>'))
+    })
 }
 
 fn folders(key: &Key, path: &str) -> Vec<String> {
@@ -391,6 +541,7 @@ mod tests {
             limits: Limits::default(),
             robots,
             page,
+            proxies_named: false,
         }
     }
 
@@ -404,10 +555,15 @@ mod tests {
             .filter(|visitor| visitor.caught)
             .map(|visitor| visitor.name)
             .collect();
-        assert_eq!(caught, ["agent without permission"]);
+        assert_eq!(caught.len(), 1);
+        assert!(caught[0].starts_with("client that follows the bait and the note"));
         assert_eq!(report.visitors.len(), 6);
         let text = report.text();
-        assert!(text.contains("robots.txt: not checked") && text.contains("page: not checked"));
+        assert!(
+            text.contains("robots.txt: not checked")
+                && text.contains("page: not checked")
+                && text.contains("A simulation")
+        );
         assert!(text.contains("caught 192.0.2.60") && text.contains("endless folders"));
         assert_eq!(report.json()["visitors"][5]["caught"], true);
     }
@@ -417,7 +573,7 @@ mod tests {
         let report = check(inputs(Some("User-agent: *\nDisallow: /nothing/\n"), None));
         assert_eq!(report.robots, Some(false));
         assert_eq!(report.problems(), 2);
-        assert!(report.text().contains("DOES NOT forbid"));
+        assert!(report.text().contains("DOES NOT hold off"));
         let report = check(inputs(
             Some("User-agent: *\nDisallow: /backup-archive/\n"),
             None,
@@ -431,13 +587,45 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_is_visible_or_only_in_a_comment_is_a_problem() {
+        let visible = "<body><a href=\"/backup-archive/\">archive</a></body>";
+        let comment = format!(
+            "<body><!-- {} --></body>",
+            page::hidden_link(&inputs(None, None).layout)
+        );
+        for page in [visible, comment.as_str()] {
+            let report = check(inputs(None, Some(page)));
+            assert_eq!(report.page(), Some(false), "{page}");
+            assert_eq!(report.problems(), 1);
+        }
+        let hidden = format!(
+            "<body>{}</body>",
+            page::hidden_link(&inputs(None, None).layout)
+        );
+        assert_eq!(check(inputs(None, Some(&hidden))).page(), Some(true));
+    }
+
+    #[test]
+    fn every_crawler_named_in_the_file_is_tried() {
+        let robots = "User-agent: *\nDisallow: /backup-archive/\n\nUser-agent: Twitterbot\nDisallow:\n\nUser-agent: AhrefsBot\nAllow: /\n";
+        let report = check(inputs(Some(robots), None));
+        assert_eq!(report.robots, Some(false));
+        let text = report.text();
+        let lower = text.to_lowercase();
+        assert!(
+            lower.contains("twitterbot") && lower.contains("ahrefsbot"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_page_without_the_hidden_link_is_a_problem() {
         let report = check(inputs(None, Some("<html><body>hello</body></html>")));
-        assert_eq!((report.page, report.problems()), (Some(false), 1));
+        assert_eq!((report.page(), report.problems()), (Some(false), 1));
         let with = format!(
             "<body>{}</body>",
             page::hidden_link(&inputs(None, None).layout)
         );
-        assert_eq!(check(inputs(None, Some(&with))).page, Some(true));
+        assert_eq!(check(inputs(None, Some(&with))).page(), Some(true));
     }
 }

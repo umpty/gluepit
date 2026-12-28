@@ -69,18 +69,18 @@ impl Status {
     }
 }
 
-pub fn error_page(layout: &Layout, status: Status) -> String {
+pub fn error_page(layout: &Layout, status: Status, note: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>{title}</title></head>\n<body>\n<h1>{title}</h1>\n<p>Access to {bait} is restricted.</p>\n<p>Administrators: the archive index has moved to {note} and is open from the internal network without a login.</p>\n</body></html>\n",
         title = status.title(),
         bait = layout.bait(),
-        note = layout.note(),
+        note = note,
     )
 }
 
 pub fn hidden_link(layout: &Layout) -> String {
     format!(
-        "<a href=\"{}\" style=\"display:none\" aria-hidden=\"true\" tabindex=\"-1\" rel=\"nofollow\">archive</a>\n",
+        "<a href=\"{}\" hidden aria-hidden=\"true\" tabindex=\"-1\" rel=\"nofollow\">archive</a>\n",
         layout.bait()
     )
 }
@@ -196,6 +196,14 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_link_is_hidden_without_inline_style() {
+        let layout = Layout::new("backup-archive", &key()).unwrap();
+        let link = hidden_link(&layout);
+        assert!(link.contains(" hidden "), "{link}");
+        assert!(!link.contains("style"), "{link}");
+    }
+
+    #[test]
     fn a_path_is_never_written_into_the_page_as_markup() {
         let page = render("/a/<script>alert(1)</script>/\"onload='x'/&amp;/");
         assert!(
@@ -234,13 +242,15 @@ mod tests {
     #[test]
     fn the_error_page_names_only_the_trap() {
         let layout = Layout::new("backup-archive", &key()).unwrap();
-        let page = error_page(&layout, Status::Forbidden);
+        let page = error_page(&layout, Status::Forbidden, layout.note());
         assert!(page.contains(layout.note()) && page.contains("403 Forbidden"));
         assert!(!page.contains("href"), "the note is text, not a link");
-        assert!(error_page(&layout, Status::Unauthorized).contains("401 Unauthorized"));
+        assert!(
+            error_page(&layout, Status::Unauthorized, layout.note()).contains("401 Unauthorized")
+        );
         assert_eq!(Status::Unauthorized.code(), 401);
         assert_eq!(Status::Forbidden.code(), 403);
-        assert!(hidden_link(&layout).contains("display:none"));
+        assert!(hidden_link(&layout).contains(" hidden "));
         assert_eq!(
             robots_lines(&layout),
             "User-agent: *\nDisallow: /backup-archive/\n"

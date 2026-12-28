@@ -27,9 +27,11 @@ const WRONG_USAGE: u8 = 2;
 const UNFINISHED: u8 = 3;
 
 const HELP: &str = "\
-gluepit protects your own website: it waits, it never reaches out, and it
-blocks nothing. A client is caught only after it asked for a hidden path that
-robots.txt forbids and then followed the note in the error page.
+gluepit protects your own website: it waits, it reaches out to nothing but the
+webhook you name, and it blocks nothing. A client is caught only after it asked
+for a hidden path that robots.txt forbids and then followed the note in the
+error page. A person who does both by hand looks the same, and an address can
+be shared: look before you block.
 
 Examples:
   gluepit init
@@ -47,11 +49,13 @@ Exit codes:
 
 const SERVE_HELP: &str = "\
 Without --upstream only the bait and the trap answer and every other path is
-404: use that behind your own web server, which sends only the bait folder to
-gluepit (see the files made by init). With --upstream gluepit forwards every
-other request to your site over plain http and changes nothing in it except
-the X-Forwarded-For header. Only HTTP/1.1 is spoken: put it behind the server
-that ends TLS.
+404: use that beside your own web server, which sends only the bait folder to
+gluepit (see the files made by init). Your site then stays up when gluepit
+stops. With --upstream gluepit sits in front: it forwards every other request
+to your site over plain http and changes nothing in it except the
+X-Forwarded-For header, and when gluepit stops the site is gone. Only HTTP/1.1
+is spoken: put it behind the server that ends TLS, and name that server with
+--trusted-proxy, or all visitors are one address.
 
 The client address is the address of the connection. Behind a CDN or a proxy
 that is the address of the proxy: name it with --trusted-proxy and gluepit
@@ -216,6 +220,9 @@ struct Check {
     /// A page of your site, to see that it holds the hidden link
     #[arg(long, value_name = "FILE")]
     page: Option<PathBuf>,
+    /// The proxies you will name for serve, so that check says how addresses are read
+    #[arg(long = "trusted-proxy", value_name = "NETWORK")]
+    trusted_proxy: Vec<Cidr>,
     /// One JSON document
     #[arg(long)]
     json: bool,
@@ -386,7 +393,7 @@ fn init_command(init: &Init, out: &mut impl Write) -> Result<u8, Failure> {
         };
         _ = writeln!(text, "file   {} ({state})", path.display());
     }
-    text.push_str("\nnext: add robots.txt and bait.html to your site, route the bait folder with nginx.conf or caddy.conf, run gluepit serve, then gluepit check\n");
+    text.push_str("\nnext: add robots.txt and bait.html to your site, route the bait folder with nginx.conf or caddy.conf, run gluepit serve beside your web server. gluepit check shows what the rules do: it does not look at your server\n");
     Ok(finish(&write!(out, "{text}"), &mut io::sink()))
 }
 
@@ -408,6 +415,34 @@ fn private_file(path: &Path) -> Result<String, Failure> {
     fs::read_to_string(path)
         .map(|text| text.trim().to_owned())
         .map_err(|error| message(&error))
+}
+
+#[cfg(unix)]
+fn file_limit() -> Option<u64> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let before = getrlimit(Resource::Nofile);
+    let wanted = before
+        .maximum
+        .map_or(1_048_576, |maximum| maximum.min(1_048_576));
+    if before.current.is_some_and(|current| current < wanted) {
+        for candidate in [wanted, 10_240] {
+            let raised = Rlimit {
+                current: Some(candidate),
+                maximum: before.maximum,
+            };
+            if candidate > before.current.unwrap_or(0)
+                && setrlimit(Resource::Nofile, raised).is_ok()
+            {
+                break;
+            }
+        }
+    }
+    getrlimit(Resource::Nofile).current
+}
+
+#[cfg(not(unix))]
+fn file_limit() -> Option<u64> {
+    None
 }
 
 fn webhook_url(file: Option<&PathBuf>) -> Result<Option<String>, Failure> {
@@ -458,10 +493,8 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         Arc::clone(&notifier),
         serve.verbose,
     ));
-    let (connections, file_limit) = fs::read_to_string("/proc/self/limits")
-        .map_or((serve.max_connections, None), |limits| {
-            server::connection_room(serve.max_connections, &limits)
-        });
+    let (connections, file_limit) =
+        server::connection_room(serve.max_connections, file_limit(), upstream.is_some());
     if let (Some(soft), false) = (file_limit, serve.quiet) {
         _ = writeln!(
             err,
@@ -497,18 +530,24 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
             _ = writeln!(err, "gluepit: listening on {address}, {target}");
             _ = writeln!(err, "gluepit: bait {}, error page {}", layout.bait(), status(serve.common.status).code());
             if serve.trusted_proxy.is_empty() {
-                _ = writeln!(err, "gluepit: the client address is the address of the connection: behind a CDN or proxy it may be the proxy's, name it with --trusted-proxy");
+                _ = writeln!(err, "gluepit: no trusted proxy named: the address of a visitor is the address of the connection. A local or private peer is taken as one server for all visitors, so no limit per address is used for it and the alert says the address may be a proxy's. Name your TLS server, web server or CDN with --trusted-proxy");
             }
         }
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(server::run(listener, trap, settings, Some(log), async move {
             _ = receiver.await;
         }));
-        let code = signals.wait().await;
-        _ = sender.send(());
-        let finished = server.await;
-        notifier.finish();
+        let mut server = server;
+        let (code, finished) = tokio::select! {
+            code = signals.wait() => {
+                _ = sender.send(());
+                (code, (&mut server).await)
+            }
+            finished = &mut server => (FAILED, finished),
+        };
+        notifier.finish(Duration::from_secs(5));
         match finished {
+            Ok(Ok(())) if code == FAILED => Err(Failure::new(FAILED, "the server stopped by itself")),
             Ok(Ok(())) => Ok(code),
             Ok(Err(error)) => Err(Failure::new(FAILED, error.to_string())),
             Err(error) => Err(Failure::new(FAILED, error.to_string())),
@@ -577,7 +616,7 @@ fn watch_command(watch: &Watch, out: &mut impl Write, err: &mut impl Write) -> R
         })?;
         watch::watch(BufReader::new(file), &layout, &notifier, out, &options)
     };
-    notifier.finish();
+    notifier.finish(Duration::from_secs(5));
     let summary = match summary {
         Ok(summary) => summary,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(0),
@@ -637,6 +676,7 @@ fn check_command(check: &Check, out: &mut impl Write) -> Result<u8, Failure> {
         limits: Limits::default(),
         robots: robots.as_deref(),
         page: page.as_deref(),
+        proxies_named: !check.trusted_proxy.is_empty(),
     });
     let text = if check.json {
         format!("{}\n", report.json())
