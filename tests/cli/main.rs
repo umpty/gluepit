@@ -1,9 +1,7 @@
-use std::process::Command;
+#![forbid(unsafe_code)]
 
-#[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_gluepit");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
-}
+mod binary;
+mod common;
+mod limits;
+mod proxy;
+mod visitors;
