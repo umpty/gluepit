@@ -64,7 +64,9 @@ impl Robots {
             let weight = pattern.len();
             let better = match verdict {
                 None => true,
-                Some((best, was_allow)) => weight > best || (weight == best && *allow && !was_allow),
+                Some((best, was_allow)) => {
+                    weight > best || (weight == best && *allow && !was_allow)
+                }
             };
             if better {
                 verdict = Some((weight, *allow));
@@ -75,7 +77,9 @@ impl Robots {
 }
 
 fn matches(pattern: &str, path: &str) -> bool {
-    let (pattern, anchored) = pattern.strip_suffix('$').map_or((pattern, false), |rest| (rest, true));
+    let (pattern, anchored) = pattern
+        .strip_suffix('$')
+        .map_or((pattern, false), |rest| (rest, true));
     let pieces: Vec<&str> = pattern.split('*').collect();
     let mut position = 0;
     for (index, piece) in pieces.iter().enumerate() {
@@ -90,7 +94,11 @@ fn matches(pattern: &str, path: &str) -> bool {
             return false;
         }
     }
-    !anchored || position == path.len() || pieces.last().is_some_and(|last| last.is_empty() && pieces.len() > 1)
+    !anchored
+        || position == path.len()
+        || pieces
+            .last()
+            .is_some_and(|last| last.is_empty() && pieces.len() > 1)
 }
 
 #[cfg(test)]

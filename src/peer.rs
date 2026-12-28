@@ -40,12 +40,20 @@ impl Cidr {
         match (self.network.to_canonical(), address.to_canonical()) {
             (IpAddr::V4(network), IpAddr::V4(address)) => {
                 let bits = u32::from(self.bits).min(32);
-                let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
+                let mask = if bits == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - bits)
+                };
                 u32::from(network) & mask == u32::from(address) & mask
             }
             (IpAddr::V6(network), IpAddr::V6(address)) => {
                 let bits = u32::from(self.bits).min(128);
-                let mask = if bits == 0 { 0 } else { u128::MAX << (128 - bits) };
+                let mask = if bits == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - bits)
+                };
                 u128::from(network) & mask == u128::from(address) & mask
             }
             _ => false,
@@ -77,8 +85,16 @@ impl Proxies {
             let values = headers.get_all(name.as_str());
             let mut seen = values.iter();
             if let (Some(value), None) = (seen.next(), seen.next()) {
-                return match value.to_str().ok().and_then(|text| parse_address(text.trim())) {
-                    Some(address) => Who { address, source: Source::ForwardedFor, doubt: false },
+                return match value
+                    .to_str()
+                    .ok()
+                    .and_then(|text| parse_address(text.trim()))
+                {
+                    Some(address) => Who {
+                        address,
+                        source: Source::ForwardedFor,
+                        doubt: false,
+                    },
                     None => direct,
                 };
             }
@@ -95,7 +111,11 @@ impl Proxies {
                 return direct;
             };
             if !self.trusts(address) {
-                return Who { address, source: Source::ForwardedFor, doubt: false };
+                return Who {
+                    address,
+                    source: Source::ForwardedFor,
+                    doubt: false,
+                };
             }
         }
         direct
@@ -159,7 +179,10 @@ mod tests {
         let none = Proxies::default();
         let sent = headers(&[("x-forwarded-for", "203.0.113.50")]);
         let who = none.resolve(ip("198.51.100.4"), &sent);
-        assert_eq!((who.address, who.source, who.doubt), (ip("198.51.100.4"), Source::Connection, false));
+        assert_eq!(
+            (who.address, who.source, who.doubt),
+            (ip("198.51.100.4"), Source::Connection, false)
+        );
         let named = proxies(&["10.0.0.0/8"], None);
         let who = named.resolve(ip("198.51.100.4"), &sent);
         assert_eq!(who.address, ip("198.51.100.4"));
@@ -170,7 +193,10 @@ mod tests {
         let none = Proxies::default();
         let who = none.resolve(ip("127.0.0.1"), &HeaderMap::new());
         assert!(who.doubt);
-        let who = none.resolve(ip("172.18.0.2"), &headers(&[("x-forwarded-for", "203.0.113.50")]));
+        let who = none.resolve(
+            ip("172.18.0.2"),
+            &headers(&[("x-forwarded-for", "203.0.113.50")]),
+        );
         assert!(who.doubt && who.address == ip("172.18.0.2"));
     }
 
@@ -179,13 +205,28 @@ mod tests {
         let named = proxies(&["10.0.0.0/8", "192.0.2.1"], None);
         let sent = headers(&[("x-forwarded-for", "203.0.113.99, 203.0.113.50, 10.0.0.7")]);
         let who = named.resolve(ip("192.0.2.1"), &sent);
-        assert_eq!((who.address, who.source, who.doubt), (ip("203.0.113.50"), Source::ForwardedFor, false));
-        let split = headers(&[("x-forwarded-for", "203.0.113.99"), ("x-forwarded-for", "203.0.113.50, 10.0.0.7")]);
-        assert_eq!(named.resolve(ip("192.0.2.1"), &split).address, ip("203.0.113.50"));
+        assert_eq!(
+            (who.address, who.source, who.doubt),
+            (ip("203.0.113.50"), Source::ForwardedFor, false)
+        );
+        let split = headers(&[
+            ("x-forwarded-for", "203.0.113.99"),
+            ("x-forwarded-for", "203.0.113.50, 10.0.0.7"),
+        ]);
+        assert_eq!(
+            named.resolve(ip("192.0.2.1"), &split).address,
+            ip("203.0.113.50")
+        );
         let ported = headers(&[("x-forwarded-for", "[2001:db8::5]:443")]);
-        assert_eq!(named.resolve(ip("10.0.0.1"), &ported).address, ip("2001:db8::5"));
+        assert_eq!(
+            named.resolve(ip("10.0.0.1"), &ported).address,
+            ip("2001:db8::5")
+        );
         let bracket = headers(&[("x-forwarded-for", "[2001:db8::6]")]);
-        assert_eq!(named.resolve(ip("10.0.0.1"), &bracket).address, ip("2001:db8::6"));
+        assert_eq!(
+            named.resolve(ip("10.0.0.1"), &bracket).address,
+            ip("2001:db8::6")
+        );
     }
 
     #[test]
@@ -198,7 +239,10 @@ mod tests {
             headers(&[("x-forwarded-for", "10.0.0.2, 10.0.0.3")]),
         ] {
             let who = named.resolve(ip("10.0.0.1"), &sent);
-            assert_eq!((who.address, who.source, who.doubt), (ip("10.0.0.1"), Source::Connection, true));
+            assert_eq!(
+                (who.address, who.source, who.doubt),
+                (ip("10.0.0.1"), Source::Connection, true)
+            );
         }
     }
 
@@ -207,13 +251,28 @@ mod tests {
         let named = proxies(&["10.0.0.0/8"], Some("cf-connecting-ip"));
         let sent = headers(&[("cf-connecting-ip", "203.0.113.77")]);
         let who = named.resolve(ip("10.0.0.1"), &sent);
-        assert_eq!((who.address, who.source), (ip("203.0.113.77"), Source::ForwardedFor));
-        assert_eq!(named.resolve(ip("198.51.100.1"), &sent).address, ip("198.51.100.1"));
-        let twice = headers(&[("cf-connecting-ip", "203.0.113.77"), ("cf-connecting-ip", "203.0.113.78")]);
-        assert_eq!(named.resolve(ip("10.0.0.1"), &twice).address, ip("10.0.0.1"));
+        assert_eq!(
+            (who.address, who.source),
+            (ip("203.0.113.77"), Source::ForwardedFor)
+        );
+        assert_eq!(
+            named.resolve(ip("198.51.100.1"), &sent).address,
+            ip("198.51.100.1")
+        );
+        let twice = headers(&[
+            ("cf-connecting-ip", "203.0.113.77"),
+            ("cf-connecting-ip", "203.0.113.78"),
+        ]);
+        assert_eq!(
+            named.resolve(ip("10.0.0.1"), &twice).address,
+            ip("10.0.0.1")
+        );
         let junk = headers(&[("cf-connecting-ip", "nope")]);
         assert!(named.resolve(ip("10.0.0.1"), &junk).doubt);
         let fallback = headers(&[("x-forwarded-for", "203.0.113.80")]);
-        assert_eq!(named.resolve(ip("10.0.0.1"), &fallback).address, ip("203.0.113.80"));
+        assert_eq!(
+            named.resolve(ip("10.0.0.1"), &fallback).address,
+            ip("203.0.113.80")
+        );
     }
 }

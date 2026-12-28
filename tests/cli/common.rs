@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,11 +27,18 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
     }
 
     pub(crate) fn all(&self, name: &str) -> Vec<&str> {
-        self.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str()).collect()
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
     }
 
     pub(crate) fn text(&self) -> String {
@@ -39,10 +47,20 @@ impl Reply {
 }
 
 pub(crate) fn parse_reply(raw: &[u8]) -> Reply {
-    let split = raw.windows(4).position(|window| window == b"\r\n\r\n").expect("no end of head");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("no end of head");
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let mut lines = head.lines();
-    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     let headers: Vec<(String, String)> = lines
         .map(|line| {
             let (name, value) = line.split_once(':').unwrap();
@@ -50,13 +68,15 @@ pub(crate) fn parse_reply(raw: &[u8]) -> Reply {
         })
         .collect();
     let mut body = raw[split + 4..].to_vec();
-    let chunked = headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("transfer-encoding") && value.contains("chunked"));
+    let chunked = headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("transfer-encoding") && value.contains("chunked")
+    });
     if chunked {
         let mut decoded = Vec::new();
         let mut rest = &body[..];
-        loop {
-            let Some(end) = rest.windows(2).position(|window| window == b"\r\n") else { break };
-            let size = usize::from_str_radix(std::str::from_utf8(&rest[..end]).unwrap().trim(), 16).unwrap_or(0);
+        while let Some(end) = rest.windows(2).position(|window| window == b"\r\n") {
+            let size = usize::from_str_radix(std::str::from_utf8(&rest[..end]).unwrap().trim(), 16)
+                .unwrap_or(0);
             rest = &rest[end + 2..];
             if size == 0 || rest.len() < size {
                 decoded.extend_from_slice(&rest[..rest.len().min(size)]);
@@ -67,24 +87,39 @@ pub(crate) fn parse_reply(raw: &[u8]) -> Reply {
         }
         body = decoded;
     }
-    Reply { status, headers, body }
+    Reply {
+        status,
+        headers,
+        body,
+    }
 }
 
 pub(crate) async fn send(addr: SocketAddr, raw: &[u8]) -> Reply {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(raw).await.unwrap();
     let mut buffer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut buffer)).await.expect("no end of reply").ok();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut buffer))
+        .await
+        .expect("no end of reply")
+        .ok();
     parse_reply(&buffer)
 }
 
-pub(crate) async fn request(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> Reply {
+pub(crate) async fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Reply {
     let mut raw = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
-    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
         raw.push_str("Host: example.test\r\n");
     }
     for (name, value) in headers {
-        raw.push_str(&format!("{name}: {value}\r\n"));
+        _ = write!(raw, "{name}: {value}\r\n");
     }
     raw.push_str("\r\n");
     send(addr, raw.as_bytes()).await
@@ -95,7 +130,10 @@ pub(crate) async fn try_status(addr: SocketAddr, path: &str) -> Option<u16> {
     let raw = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     stream.write_all(raw.as_bytes()).await.ok()?;
     let mut buffer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buffer)).await.ok()?.ok();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buffer))
+        .await
+        .ok()?
+        .ok();
     let text = String::from_utf8_lossy(&buffer).into_owned();
     text.split(' ').nth(1)?.parse().ok()
 }
@@ -148,11 +186,25 @@ impl Site {
         let layout = Layout::new(setup.bait, &key).unwrap();
         let log = Capture::default();
         let notifier = Arc::new(Notifier::new(Some(Log::new(log.clone())), None));
-        let trap = Arc::new(Trap::new(key, layout, setup.status, Clients::new(setup.limits), notifier, true));
-        let trusted: Vec<Cidr> = setup.trusted.iter().map(|text| text.parse().unwrap()).collect();
+        let trap = Arc::new(Trap::new(
+            key,
+            layout,
+            setup.status,
+            Clients::new(setup.limits),
+            notifier,
+            true,
+        ));
+        let trusted: Vec<Cidr> = setup
+            .trusted
+            .iter()
+            .map(|text| text.parse().unwrap())
+            .collect();
         let settings = Settings {
             upstream: setup.upstream.map(|addr| addr.to_string()),
-            proxies: Proxies { trusted, header: setup.header.map(str::to_owned) },
+            proxies: Proxies {
+                trusted,
+                header: setup.header.map(str::to_owned),
+            },
             drip: setup.drip,
             header_timeout: setup.header_timeout,
             connections: setup.connections,
@@ -162,14 +214,31 @@ impl Site {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let handle = tokio::spawn(server::run(listener, Arc::clone(&trap), settings, None, async move {
-            _ = stopped.await;
-        }));
-        Self { addr, trap, log, stop: Some(stop), handle: Some(handle) }
+        let handle = tokio::spawn(server::run(
+            listener,
+            Arc::clone(&trap),
+            settings,
+            None,
+            async move {
+                _ = stopped.await;
+            },
+        ));
+        Self {
+            addr,
+            trap,
+            log,
+            stop: Some(stop),
+            handle: Some(handle),
+        }
     }
 
     pub(crate) fn alerts(&self) -> Vec<String> {
-        self.log.text().lines().filter(|line| line.contains(": caught ")).map(str::to_owned).collect()
+        self.log
+            .text()
+            .lines()
+            .filter(|line| line.contains(": caught "))
+            .map(str::to_owned)
+            .collect()
     }
 
     pub(crate) fn note(&self) -> String {
@@ -181,7 +250,11 @@ impl Site {
             _ = stop.send(());
         }
         if let Some(handle) = self.handle.take() {
-            tokio::time::timeout(Duration::from_secs(15), handle).await.expect("no stop").unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(15), handle)
+                .await
+                .expect("no stop")
+                .unwrap()
+                .unwrap();
         }
     }
 }
@@ -198,7 +271,21 @@ pub(crate) struct Upstream {
 
 impl Upstream {
     pub(crate) fn paths(&self) -> Vec<String> {
-        self.seen.lock().unwrap().iter().map(|seen| seen.head.lines().next().unwrap().split(' ').nth(1).unwrap().to_owned()).collect()
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|seen| {
+                seen.head
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split(' ')
+                    .nth(1)
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
     }
 
     pub(crate) async fn start() -> Self {
@@ -208,7 +295,9 @@ impl Upstream {
         let record = Arc::clone(&seen);
         tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { break };
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
                 tokio::spawn(upstream_connection(stream, Arc::clone(&record)));
             }
         });
@@ -234,10 +323,14 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
         let head = String::from_utf8_lossy(&buffer[..split]).into_owned();
         let length: usize = head
             .lines()
-            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().parse().unwrap()))
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|value| value.trim().parse().unwrap())
+            })
             .unwrap_or(0);
         while buffer.len() < split + 4 + length {
-            let mut chunk = [0u8; 65536];
+            let mut chunk = vec![0u8; 65536];
             match stream.read(&mut chunk).await {
                 Ok(0) | Err(_) => return,
                 Ok(read) => buffer.extend_from_slice(&chunk[..read]),
@@ -245,8 +338,18 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
         }
         let body = buffer[split + 4..split + 4 + length].to_vec();
         buffer.drain(..split + 4 + length);
-        let path = head.lines().next().unwrap().split(' ').nth(1).unwrap().to_owned();
-        seen.lock().unwrap().push(Seen { head: head.clone(), body: body.clone() });
+        let path = head
+            .lines()
+            .next()
+            .unwrap()
+            .split(' ')
+            .nth(1)
+            .unwrap()
+            .to_owned();
+        seen.lock().unwrap().push(Seen {
+            head: head.clone(),
+            body: body.clone(),
+        });
         let sent = match path.split('?').next().unwrap() {
             "/robots.txt" => {
                 let text = "User-agent: *\nDisallow: /backup-archive/\n";

@@ -25,7 +25,10 @@ pub fn parse_line(line: &str) -> Option<Parsed> {
     let first = words.next()?;
     let address = first.parse::<IpAddr>().ok().or_else(|| {
         let second = words.next()?;
-        first.contains(':').then(|| second.parse::<IpAddr>().ok()).flatten()
+        first
+            .contains(':')
+            .then(|| second.parse::<IpAddr>().ok())
+            .flatten()
     })?;
     let open = line.find('"')?;
     let rest = &line[open + 1..];
@@ -48,9 +51,14 @@ pub fn parse_line(line: &str) -> Option<Parsed> {
     let mut parts = request.split(' ');
     let method = parts.next()?;
     let target = parts.next()?;
-    let proper = (1..=16).contains(&method.len()) && method.bytes().all(|byte| byte.is_ascii_uppercase());
+    let proper =
+        (1..=16).contains(&method.len()) && method.bytes().all(|byte| byte.is_ascii_uppercase());
     proper.then(|| {
-        Parsed::Request(Line { address, method: method.to_owned(), target: target.to_owned() })
+        Parsed::Request(Line {
+            address,
+            method: method.to_owned(),
+            target: target.to_owned(),
+        })
     })
 }
 
@@ -74,14 +82,23 @@ pub fn watch(
     out: &mut impl Write,
     options: &Options,
 ) -> io::Result<Summary> {
-    let limits = Limits { requests: u32::MAX, bytes: u64::MAX, time: std::time::Duration::MAX, connections: u32::MAX, trap_connections: usize::MAX, table: 50_000 };
+    let limits = Limits {
+        requests: u32::MAX,
+        bytes: u64::MAX,
+        time: std::time::Duration::MAX,
+        connections: u32::MAX,
+        trap_connections: usize::MAX,
+        table: 50_000,
+    };
     let clients = Clients::new(limits);
     let now = Instant::now();
     let mut summary = Summary::default();
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
-        let read = (&mut reader).take(MAX_LINE as u64).read_until(b'\n', &mut buffer)?;
+        let read = (&mut reader)
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut buffer)?;
         if read == 0 {
             break;
         }
@@ -108,41 +125,52 @@ pub fn watch(
         }
         let id = ClientId::new(line.address);
         match layout.classify(&line.target) {
-            Route::Other => {}
             Route::Bait => {
                 clients.bait(id, now);
             }
-            Route::Note { .. } => {
-                if line.method == "GET" {
-                    if let Enter::Caught { first: true, .. } | Enter::Busy(true) = clients.enter(id, now) {
-                        let alert = Alert {
-                            time: std::time::SystemTime::now(),
-                            address: line.address,
-                            source: Source::Log,
-                            warning: None,
-                        };
-                        notifier.caught(&alert);
-                        if options.json {
-                            writeln!(out, "{}", alert.json())?;
-                        } else {
-                            writeln!(out, "{}", alert.line())?;
-                        }
-                        out.flush()?;
-                        summary.caught.push(line.address);
+            Route::Note { .. } if line.method == "GET" => {
+                if let Enter::Caught { first: true, .. } | Enter::Busy(true) =
+                    clients.enter(id, now)
+                {
+                    let alert = Alert {
+                        time: std::time::SystemTime::now(),
+                        address: line.address,
+                        source: Source::Log,
+                        warning: None,
+                    };
+                    notifier.caught(&alert);
+                    if options.json {
+                        writeln!(out, "{}", alert.json())?;
+                    } else {
+                        writeln!(out, "{}", alert.line())?;
                     }
+                    out.flush()?;
+                    summary.caught.push(line.address);
                 }
             }
+            Route::Other | Route::Note { .. } => {}
         }
     }
     summary.stopped = clients.baited_only();
     if options.all {
         for id in &summary.stopped {
             let address = id.address();
-            let shown = if address.is_ipv6() { format!("{address}/64") } else { address.to_string() };
-            if options.json {
-                writeln!(out, "{}", serde_json::json!({"event": "gluepit.stopped", "address": shown}))?;
+            let shown = if address.is_ipv6() {
+                format!("{address}/64")
             } else {
-                writeln!(out, "stopped {shown}: asked for the hidden path and went no further")?;
+                address.to_string()
+            };
+            if options.json {
+                writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({"event": "gluepit.stopped", "address": shown})
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "stopped {shown}: asked for the hidden path and went no further"
+                )?;
             }
         }
     }
@@ -151,41 +179,66 @@ pub fn watch(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::alert::Log;
+    use crate::alert::{Capture, Log};
     use crate::key::Key;
-    use crate::trap::tests::Lines;
 
     fn layout() -> Layout {
         Layout::new("backup-archive", &Key::from_bytes([4; 32])).unwrap()
     }
 
     fn log_line(ip: &str, target: &str, status: u16) -> String {
-        format!("{ip} - - [29/Dec/2026:10:00:00 +0000] \"GET {target} HTTP/1.1\" {status} 512 \"-\" \"agent/1.0\"\n")
+        format!(
+            "{ip} - - [29/Dec/2026:10:00:00 +0000] \"GET {target} HTTP/1.1\" {status} 512 \"-\" \"agent/1.0\"\n"
+        )
     }
 
     fn run(text: &str, all: bool) -> (Summary, String, String) {
-        let lines = Lines::default();
+        let lines = Capture::default();
         let notifier = Notifier::new(Some(Log::new(lines.clone())), None);
         let mut out = Vec::new();
-        let summary = watch(text.as_bytes(), &layout(), &notifier, &mut out, &Options { all, json: false }).unwrap();
+        let summary = watch(
+            text.as_bytes(),
+            &layout(),
+            &notifier,
+            &mut out,
+            &Options { all, json: false },
+        )
+        .unwrap();
         (summary, String::from_utf8(out).unwrap(), lines.text())
     }
 
     #[test]
     fn parses_the_common_and_the_combined_format() {
-        let Some(Parsed::Request(line)) = parse_line(&log_line("203.0.113.7", "/a?b=\"c", 200).trim_end().replace("a?b=\"c", "a")) else {
+        let Some(Parsed::Request(line)) = parse_line(
+            &log_line("203.0.113.7", "/a?b=\"c", 200)
+                .trim_end()
+                .replace("a?b=\"c", "a"),
+        ) else {
             panic!("not parsed");
         };
-        assert_eq!((line.address, line.method.as_str(), line.target.as_str()), ("203.0.113.7".parse().unwrap(), "GET", "/a"));
+        assert_eq!(
+            (line.address, line.method.as_str(), line.target.as_str()),
+            ("203.0.113.7".parse().unwrap(), "GET", "/a")
+        );
         let common = "2001:db8::1 - bob [29/Dec/2026:10:00:00 +0000] \"HEAD /x HTTP/1.0\" 200 -";
         assert!(matches!(parse_line(common), Some(Parsed::Request(line)) if line.method == "HEAD"));
         let vhost = "example.org:443 203.0.113.7 - - [x] \"GET /x HTTP/1.1\" 200 1";
-        assert!(matches!(parse_line(vhost), Some(Parsed::Request(line)) if line.address.to_string() == "203.0.113.7"));
-        assert!(matches!(parse_line("203.0.113.7 - - [x] \"-\" 408 0"), Some(Parsed::NoRequest)));
-        for bad in ["", "garbage", "203.0.113.7 no quotes here", "203.0.113.7 - - [x] \"GET\" 200 1", "203.0.113.7 \"lowercase /x\" 1", "not-an-ip - - [x] \"GET / HTTP/1.1\" 200 1"] {
+        assert!(
+            matches!(parse_line(vhost), Some(Parsed::Request(line)) if line.address.to_string() == "203.0.113.7")
+        );
+        assert!(matches!(
+            parse_line("203.0.113.7 - - [x] \"-\" 408 0"),
+            Some(Parsed::NoRequest)
+        ));
+        for bad in [
+            "",
+            "garbage",
+            "203.0.113.7 no quotes here",
+            "203.0.113.7 - - [x] \"GET\" 200 1",
+            "203.0.113.7 \"lowercase /x\" 1",
+            "not-an-ip - - [x] \"GET / HTTP/1.1\" 200 1",
+        ] {
             assert!(parse_line(bad).is_none(), "{bad}");
         }
     }
@@ -210,12 +263,19 @@ mod tests {
 
     #[test]
     fn an_honest_scanner_that_stops_at_the_403_is_listed_as_stopped_and_not_caught() {
-        let log = [log_line("198.51.100.2", "/backup-archive/", 403), log_line("198.51.100.2", "/backup-archive/", 403)].concat();
+        let log = [
+            log_line("198.51.100.2", "/backup-archive/", 403),
+            log_line("198.51.100.2", "/backup-archive/", 403),
+        ]
+        .concat();
         let (summary, out, _) = run(&log, false);
         assert!(summary.caught.is_empty() && out.is_empty());
         assert_eq!(summary.stopped.len(), 1);
         let (_, out, _) = run(&log, true);
-        assert_eq!(out, "stopped 198.51.100.2: asked for the hidden path and went no further\n");
+        assert_eq!(
+            out,
+            "stopped 198.51.100.2: asked for the hidden path and went no further\n"
+        );
     }
 
     #[test]
@@ -239,7 +299,7 @@ mod tests {
             "{}198.51.100.6 - - [x] \"POST {note} HTTP/1.1\" 200 1\n198.51.100.6 - - [x] \"HEAD {note} HTTP/1.1\" 200 1\n",
             log_line("198.51.100.6", "/backup-archive/", 403)
         );
-        assert!(run(&log, false).0.caught.is_empty());
+        assert_eq!(run(&log, false).0.caught, Vec::<IpAddr>::new());
     }
 
     #[test]
@@ -253,14 +313,32 @@ mod tests {
     #[test]
     fn json_output_is_one_object_per_line() {
         let note = layout().note().to_owned();
-        let log = [log_line("198.51.100.8", "/backup-archive/", 403), log_line("198.51.100.8", &note, 200), log_line("198.51.100.9", "/backup-archive/", 403)].concat();
+        let log = [
+            log_line("198.51.100.8", "/backup-archive/", 403),
+            log_line("198.51.100.8", &note, 200),
+            log_line("198.51.100.9", "/backup-archive/", 403),
+        ]
+        .concat();
         let notifier = Notifier::new(None, None);
         let mut out = Vec::new();
-        watch(log.as_bytes(), &layout(), &notifier, &mut out, &Options { all: true, json: true }).unwrap();
-        let values: Vec<serde_json::Value> = String::from_utf8(out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        watch(
+            log.as_bytes(),
+            &layout(),
+            &notifier,
+            &mut out,
+            &Options {
+                all: true,
+                json: true,
+            },
+        )
+        .unwrap();
+        let values: Vec<serde_json::Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(values[0]["event"], "gluepit.caught");
         assert_eq!(values[0]["address_source"], "log");
         assert_eq!(values[1]["event"], "gluepit.stopped");
-        let _ = Arc::new(());
     }
 }

@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::IpAddr;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -79,7 +80,10 @@ pub struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Capture {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -90,7 +94,13 @@ impl Write for Capture {
 
 impl Capture {
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_owned()
+        String::from_utf8_lossy(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_owned()
     }
 }
 
@@ -100,7 +110,9 @@ pub struct Log {
 
 impl Log {
     pub fn new(out: impl Write + Send + 'static) -> Arc<Self> {
-        Arc::new(Self { out: Mutex::new(Box::new(out)) })
+        Arc::new(Self {
+            out: Mutex::new(Box::new(out)),
+        })
     }
 
     pub fn stderr() -> Arc<Self> {
@@ -108,7 +120,10 @@ impl Log {
     }
 
     pub fn line(&self, text: &str) {
-        let mut out = self.out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = self
+            .out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         _ = writeln!(out, "gluepit: {}", clean(text));
         _ = out.flush();
     }
@@ -164,7 +179,10 @@ impl Webhook {
     }
 
     fn send(&self, body: String) -> Result<(), &'static str> {
-        let sender = self.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match sender.as_ref().map(|sender| sender.try_send(body)) {
             Some(Ok(())) => Ok(()),
             Some(Err(TrySendError::Full(_))) => Err("the webhook queue is full"),
@@ -173,8 +191,16 @@ impl Webhook {
     }
 
     pub fn finish(&self) {
-        self.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        if let Some(worker) = self.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        self.sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             _ = worker.join();
         }
     }
@@ -196,7 +222,10 @@ impl Notifier {
         Self {
             log,
             webhook,
-            window: Mutex::new(Window { start: Instant::now(), sent: 0 }),
+            window: Mutex::new(Window {
+                start: Instant::now(),
+                sent: 0,
+            }),
         }
     }
 
@@ -209,10 +238,16 @@ impl Notifier {
     pub fn caught(&self, alert: &Alert) {
         let sent = self.webhook.as_ref().map(|webhook| {
             let allowed = {
-                let mut window = self.window.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut window = self
+                    .window
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let now = Instant::now();
                 if now.duration_since(window.start) >= Duration::from_secs(60) {
-                    *window = Window { start: now, sent: 0 };
+                    *window = Window {
+                        start: now,
+                        sent: 0,
+                    };
                 }
                 window.sent += 1;
                 window.sent <= WEBHOOK_PER_MINUTE
@@ -225,7 +260,7 @@ impl Notifier {
         });
         let mut line = alert.line();
         if let Some(Err(reason)) = sent {
-            line.push_str(&format!("; not sent to the webhook: {reason}"));
+            _ = write!(line, "; not sent to the webhook: {reason}");
         }
         self.note(&line);
     }
@@ -244,25 +279,6 @@ mod tests {
 
     use super::*;
 
-    #[derive(Clone, Default)]
-    pub(crate) struct Buffer(pub(crate) Arc<Mutex<Vec<u8>>>);
-
-    impl Write for Buffer {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Buffer {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-        }
-    }
-
     fn alert(source: Source, warning: Option<&'static str>) -> Alert {
         Alert {
             time: SystemTime::UNIX_EPOCH,
@@ -275,11 +291,24 @@ mod tests {
     #[test]
     fn the_alert_holds_the_address_and_what_it_did_and_nothing_else() {
         let value = alert(Source::ForwardedFor, None).json();
-        let mut names: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut names: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         names.sort_unstable();
         assert_eq!(
             names,
-            ["address", "address_source", "did", "event", "text", "time", "warning"]
+            [
+                "address",
+                "address_source",
+                "did",
+                "event",
+                "text",
+                "time",
+                "warning"
+            ]
         );
         assert_eq!(value["address"], "203.0.113.7");
         assert_eq!(value["address_source"], "forwarded-for");
@@ -293,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_log_line_cannot_carry_control_characters() {
-        let buffer = Buffer::default();
+        let buffer = Capture::default();
         let log = Log::new(buffer.clone());
         log.line("a\u{1b}[2Jb\nc");
         assert_eq!(buffer.text(), "gluepit: a\\u{1b}[2Jb\\u{a}c\n");
@@ -301,15 +330,20 @@ mod tests {
 
     #[test]
     fn webhook_addresses_are_checked() {
-        let log = Log::new(Buffer::default());
+        let log = Log::new(Capture::default());
         for bad in ["", "ftp://x/", "not a url", "/path", "http://"] {
-            assert!(Webhook::start(bad, Arc::clone(&log), Duration::from_secs(1)).is_err(), "{bad}");
+            assert!(
+                Webhook::start(bad, Arc::clone(&log), Duration::from_secs(1)).is_err(),
+                "{bad}"
+            );
         }
     }
 
     fn receive(listener: &TcpListener) -> String {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut request = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
@@ -319,13 +353,19 @@ mod tests {
             if let Some((head, body)) = text.split_once("\r\n\r\n") {
                 let length: usize = head
                     .lines()
-                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_owned))
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(str::to_owned)
+                    })
                     .unwrap()
                     .parse()
                     .unwrap();
                 if body.len() >= length {
                     stream
-                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
                         .unwrap();
                     return text;
                 }
@@ -336,8 +376,11 @@ mod tests {
     #[test]
     fn the_webhook_gets_one_json_post_and_the_log_one_line() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/hook?token=secret-token", listener.local_addr().unwrap());
-        let buffer = Buffer::default();
+        let url = format!(
+            "http://{}/hook?token=secret-token",
+            listener.local_addr().unwrap()
+        );
+        let buffer = Capture::default();
         let log = Log::new(buffer.clone());
         let webhook = Webhook::start(&url, Arc::clone(&log), Duration::from_secs(5)).unwrap();
         let notifier = Notifier::new(Some(log), Some(webhook));
@@ -345,8 +388,13 @@ mod tests {
         let request = receive(&listener);
         notifier.finish();
         assert!(request.starts_with("POST /hook?token=secret-token HTTP/1.1"));
-        assert!(request.to_ascii_lowercase().contains("content-type: application/json"));
-        let body: serde_json::Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: application/json")
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["address"], "203.0.113.7");
         let log = buffer.text();
         assert_eq!(log.lines().count(), 1);
@@ -356,9 +404,12 @@ mod tests {
     #[test]
     fn a_failing_webhook_is_reported_without_its_address() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/hook?token=secret-token", listener.local_addr().unwrap());
+        let url = format!(
+            "http://{}/hook?token=secret-token",
+            listener.local_addr().unwrap()
+        );
         drop(listener);
-        let buffer = Buffer::default();
+        let buffer = Capture::default();
         let log = Log::new(buffer.clone());
         let webhook = Webhook::start(&url, Arc::clone(&log), Duration::from_secs(2)).unwrap();
         let notifier = Notifier::new(Some(log), Some(webhook));
@@ -366,7 +417,10 @@ mod tests {
         notifier.finish();
         let log = buffer.text();
         assert!(log.contains("could not be reached"), "{log}");
-        assert!(!log.contains("secret-token") && !log.contains("127.0.0.1:"), "{log}");
+        assert!(
+            !log.contains("secret-token") && !log.contains("127.0.0.1:"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -374,7 +428,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         drop(listener);
-        let buffer = Buffer::default();
+        let buffer = Capture::default();
         let log = Log::new(buffer.clone());
         let webhook = Webhook::start(&url, Arc::clone(&log), Duration::from_secs(1)).unwrap();
         let notifier = Notifier::new(Some(log), Some(webhook));
@@ -389,7 +443,12 @@ mod tests {
 
     #[test]
     fn a_full_queue_is_reported() {
-        let webhook = Webhook::start("http://127.0.0.1:9/", Log::new(Buffer::default()), Duration::from_secs(1)).unwrap();
+        let webhook = Webhook::start(
+            "http://127.0.0.1:9/",
+            Log::new(Capture::default()),
+            Duration::from_secs(1),
+        )
+        .unwrap();
         webhook.finish();
         assert_eq!(webhook.send("x".into()), Err("the webhook is closed"));
     }

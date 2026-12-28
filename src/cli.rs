@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
 use std::net::SocketAddr;
@@ -221,9 +222,13 @@ struct Check {
 }
 
 fn parse_size(text: &str) -> Result<u64, String> {
-    let split = text.find(|character: char| !character.is_ascii_digit()).unwrap_or(text.len());
+    let split = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
-    let number: u64 = number.parse().map_err(|_| format!("{text:?} is not a size like 2MiB"))?;
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a size like 2MiB"))?;
     let factor: u64 = match unit.to_ascii_lowercase().as_str() {
         "" | "b" => 1,
         "k" | "kib" => 1 << 10,
@@ -231,13 +236,20 @@ fn parse_size(text: &str) -> Result<u64, String> {
         "g" | "gib" => 1 << 30,
         _ => return Err(format!("{text:?} is not a size like 2MiB")),
     };
-    number.checked_mul(factor).filter(|bytes| *bytes > 0).ok_or_else(|| format!("{text:?} is not a size like 2MiB"))
+    number
+        .checked_mul(factor)
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(|| format!("{text:?} is not a size like 2MiB"))
 }
 
 fn parse_duration(text: &str) -> Result<Duration, String> {
-    let split = text.find(|character: char| !character.is_ascii_digit()).unwrap_or(text.len());
+    let split = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
-    let number: u64 = number.parse().map_err(|_| format!("{text:?} is not a time like 15m"))?;
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a time like 15m"))?;
     let milliseconds = match unit {
         "ms" => Some(1),
         "s" => Some(1000),
@@ -306,7 +318,10 @@ struct Failure {
 
 impl Failure {
     fn new(code: u8, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -348,10 +363,15 @@ fn load(common: &Common, code: u8) -> Result<(Key, Layout), Failure> {
 
 fn init_command(init: &Init, out: &mut impl Write) -> Result<u8, Failure> {
     let path = key_path(&init.common)?;
-    let (key, created) = Key::load_or_create(&path).map_err(|error| Failure::new(FAILED, error.to_string()))?;
+    let (key, created) =
+        Key::load_or_create(&path).map_err(|error| Failure::new(FAILED, error.to_string()))?;
     let layout = layout(&init.common, &key)?;
-    let written = files::write(&init.dir, &files::all(&layout, status(init.common.status)), init.force)
-        .map_err(|error| Failure::new(FAILED, error.to_string()))?;
+    let written = files::write(
+        &init.dir,
+        &files::all(&layout, status(init.common.status)),
+        init.force,
+    )
+    .map_err(|error| Failure::new(FAILED, error.to_string()))?;
     let mut text = format!(
         "key    {} ({})\nbait   {}\n",
         path.display(),
@@ -364,14 +384,16 @@ fn init_command(init: &Init, out: &mut impl Write) -> Result<u8, Failure> {
             files::Written::Same => "kept",
             files::Written::Replaced => "replaced",
         };
-        text.push_str(&format!("file   {} ({state})\n", path.display()));
+        _ = writeln!(text, "file   {} ({state})", path.display());
     }
     text.push_str("\nnext: add robots.txt and bait.html to your site, route the bait folder with nginx.conf or caddy.conf, run gluepit serve, then gluepit check\n");
     Ok(finish(&write!(out, "{text}"), &mut io::sink()))
 }
 
 fn private_file(path: &Path) -> Result<String, Failure> {
-    let message = |error: &dyn std::fmt::Display| Failure::new(FAILED, format!("{}: {error}", path.display()));
+    let message = |error: &dyn std::fmt::Display| {
+        Failure::new(FAILED, format!("{}: {error}", path.display()))
+    };
     let metadata = fs::metadata(path).map_err(|error| message(&error))?;
     #[cfg(unix)]
     {
@@ -383,14 +405,19 @@ fn private_file(path: &Path) -> Result<String, Failure> {
     if metadata.len() > 4096 {
         return Err(message(&"too large for a webhook address"));
     }
-    fs::read_to_string(path).map(|text| text.trim().to_owned()).map_err(|error| message(&error))
+    fs::read_to_string(path)
+        .map(|text| text.trim().to_owned())
+        .map_err(|error| message(&error))
 }
 
 fn webhook_url(file: Option<&PathBuf>) -> Result<Option<String>, Failure> {
     if let Some(path) = file {
         return private_file(path).map(Some);
     }
-    Ok(std::env::var("GLUEPIT_WEBHOOK").ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+    Ok(std::env::var("GLUEPIT_WEBHOOK")
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty()))
 }
 
 fn webhook(file: Option<&PathBuf>, log: &Arc<Log>) -> Result<Option<Webhook>, Failure> {
@@ -403,10 +430,18 @@ fn webhook(file: Option<&PathBuf>, log: &Arc<Log>) -> Result<Option<Webhook>, Fa
 }
 
 fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
-    let upstream = serve.upstream.as_deref().map(server::parse_upstream).transpose().map_err(|message| Failure::new(WRONG_USAGE, message))?;
+    let upstream = serve
+        .upstream
+        .as_deref()
+        .map(server::parse_upstream)
+        .transpose()
+        .map_err(|message| Failure::new(WRONG_USAGE, message))?;
     let (key, layout) = load(&serve.common, FAILED)?;
     let log = Log::stderr();
-    let notifier = Arc::new(Notifier::new(Some(Arc::clone(&log)), webhook(serve.webhook_file.as_ref(), &log)?));
+    let notifier = Arc::new(Notifier::new(
+        Some(Arc::clone(&log)),
+        webhook(serve.webhook_file.as_ref(), &log)?,
+    ));
     let limits = Limits {
         requests: serve.max_requests,
         bytes: serve.max_bytes,
@@ -425,7 +460,10 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
     ));
     let settings = Settings {
         upstream: upstream.clone(),
-        proxies: Proxies { trusted: serve.trusted_proxy.clone(), header: serve.client_header.clone() },
+        proxies: Proxies {
+            trusted: serve.trusted_proxy.clone(),
+            header: serve.client_header.clone(),
+        },
         drip: serve.drip,
         connections: serve.max_connections,
         connections_per_address: serve.max_connections_per_address,
@@ -490,13 +528,19 @@ async fn wait_for_signal() -> u8 {
 fn watch_command(watch: &Watch, out: &mut impl Write, err: &mut impl Write) -> Result<u8, Failure> {
     let (_, layout) = load(&watch.common, UNFINISHED)?;
     let log = Log::stderr();
-    let webhook = webhook(watch.webhook_file.as_ref(), &log).map_err(|failure| Failure::new(UNFINISHED, failure.message))?;
+    let webhook = webhook(watch.webhook_file.as_ref(), &log)
+        .map_err(|failure| Failure::new(UNFINISHED, failure.message))?;
     let notifier = Notifier::new(None, webhook);
-    let options = Options { all: watch.all, json: watch.json };
+    let options = Options {
+        all: watch.all,
+        json: watch.json,
+    };
     let summary = if watch.log.as_os_str() == "-" {
         watch::watch(io::stdin().lock(), &layout, &notifier, out, &options)
     } else {
-        let file = File::open(&watch.log).map_err(|error| Failure::new(UNFINISHED, format!("{}: {error}", watch.log.display())))?;
+        let file = File::open(&watch.log).map_err(|error| {
+            Failure::new(UNFINISHED, format!("{}: {error}", watch.log.display()))
+        })?;
         watch::watch(BufReader::new(file), &layout, &notifier, out, &options)
     };
     notifier.finish();
@@ -515,12 +559,17 @@ fn watch_command(watch: &Watch, out: &mut impl Write, err: &mut impl Write) -> R
             summary.stopped.len()
         );
         if summary.not_understood > 0 {
-            text.push_str("gluepit reads the common and the combined log format: the others were skipped\n");
+            text.push_str(
+                "gluepit reads the common and the combined log format: the others were skipped\n",
+            );
         }
         _ = write!(err, "{text}");
     }
     if summary.lines == 0 || understood == 0 {
-        return Err(Failure::new(UNFINISHED, "no line of the log was understood: it needs the common or the combined log format"));
+        return Err(Failure::new(
+            UNFINISHED,
+            "no line of the log was understood: it needs the common or the combined log format",
+        ));
     }
     Ok(u8::from(!summary.caught.is_empty()))
 }
@@ -530,11 +579,18 @@ fn check_command(check: &Check, out: &mut impl Write) -> Result<u8, Failure> {
     let read = |path: &Option<PathBuf>| {
         path.as_ref()
             .map(|path| {
-                let metadata = fs::metadata(path).map_err(|error| Failure::new(UNFINISHED, format!("{}: {error}", path.display())))?;
+                let metadata = fs::metadata(path).map_err(|error| {
+                    Failure::new(UNFINISHED, format!("{}: {error}", path.display()))
+                })?;
                 if metadata.len() > 4 * 1024 * 1024 {
-                    return Err(Failure::new(UNFINISHED, format!("{}: larger than 4 MiB", path.display())));
+                    return Err(Failure::new(
+                        UNFINISHED,
+                        format!("{}: larger than 4 MiB", path.display()),
+                    ));
                 }
-                fs::read_to_string(path).map_err(|error| Failure::new(UNFINISHED, format!("{}: {error}", path.display())))
+                fs::read_to_string(path).map_err(|error| {
+                    Failure::new(UNFINISHED, format!("{}: {error}", path.display()))
+                })
             })
             .transpose()
     };
@@ -548,9 +604,17 @@ fn check_command(check: &Check, out: &mut impl Write) -> Result<u8, Failure> {
         robots: robots.as_deref(),
         page: page.as_deref(),
     });
-    let text = if check.json { format!("{}\n", report.json()) } else { report.text() };
+    let text = if check.json {
+        format!("{}\n", report.json())
+    } else {
+        report.text()
+    };
     let code = finish(&write!(out, "{text}"), &mut io::sink());
-    Ok(if code != 0 { code } else { u8::from(report.problems() > 0) })
+    Ok(if code != 0 {
+        code
+    } else {
+        u8::from(report.problems() > 0)
+    })
 }
 
 impl From<KeyError> for Failure {

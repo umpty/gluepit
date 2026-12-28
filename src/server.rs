@@ -18,7 +18,7 @@ use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -72,16 +72,24 @@ struct Permit {
 
 impl Gate {
     fn admit(self: &Arc<Self>, peer: IpAddr, exempt: bool) -> Option<Permit> {
-        let taken = self.total.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < self.maximum).then_some(count + 1)
-        });
+        let taken = self
+            .total
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < self.maximum).then_some(count + 1)
+            });
         taken.ok()?;
-        let mut permit = Permit { gate: Arc::clone(self), address: None };
+        let mut permit = Permit {
+            gate: Arc::clone(self),
+            address: None,
+        };
         if exempt {
             return Some(permit);
         }
         let id = ClientId::new(peer);
-        let mut table = self.per_address.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut table = self
+            .per_address
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = table.entry(id).or_insert(0);
         if *count >= self.maximum_per_address {
             return None;
@@ -96,7 +104,11 @@ impl Drop for Permit {
     fn drop(&mut self) {
         self.gate.total.fetch_sub(1, Ordering::AcqRel);
         if let Some(id) = self.address {
-            let mut table = self.gate.per_address.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut table = self
+                .gate
+                .per_address
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(count) = table.get_mut(&id) {
                 *count -= 1;
                 if *count == 0 {
@@ -116,11 +128,16 @@ struct State {
 }
 
 pub fn parse_upstream(text: &str) -> Result<String, String> {
-    let bad = |reason: &str| format!("the upstream {text:?} {reason}: write it as host:port, for example 127.0.0.1:3000");
+    let bad = |reason: &str| {
+        format!("the upstream {text:?} {reason}: write it as host:port, for example 127.0.0.1:3000")
+    };
     if text.contains("://") || text.contains('/') {
-        return Err(bad("must not have a scheme or a path, gluepit speaks plain http to it"));
+        return Err(bad(
+            "must not have a scheme or a path, gluepit speaks plain http to it",
+        ));
     }
-    let authority: hyper::http::uri::Authority = text.parse().map_err(|_| bad("is not an address"))?;
+    let authority: hyper::http::uri::Authority =
+        text.parse().map_err(|_| bad("is not an address"))?;
     if authority.port_u16().is_none() || authority.host().is_empty() || text.contains('@') {
         return Err(bad("needs a port and no login"));
     }
@@ -155,7 +172,13 @@ pub async fn run(
         per_address: Mutex::new(HashMap::new()),
         maximum_per_address: settings.connections_per_address,
     });
-    let state = Arc::new(State { trap, settings, upstream, client, log });
+    let state = Arc::new(State {
+        trap,
+        settings,
+        upstream,
+        client,
+        log,
+    });
     let (stop, stopped) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let mut shutdown = std::pin::pin!(shutdown);
@@ -179,7 +202,20 @@ pub async fn run(
             continue;
         };
         _ = stream.set_nodelay(true);
-        let connection = serve_connection(stream, peer, Arc::clone(&state));
+        let service_state = Arc::clone(&state);
+        let service = service_fn(move |request| {
+            let state = Arc::clone(&service_state);
+            async move { Ok::<_, Infallible>(handle(request, peer, &state).await) }
+        });
+        let mut builder = http1::Builder::new();
+        builder
+            .timer(TokioTimer::new())
+            .header_read_timeout(state.settings.header_timeout)
+            .max_buf_size(32 * 1024)
+            .half_close(false);
+        let connection = builder
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades();
         let mut stopped = stopped.clone();
         tasks.spawn(async move {
             let mut connection = std::pin::pin!(connection);
@@ -202,26 +238,10 @@ pub async fn run(
     Ok(())
 }
 
-fn serve_connection(
-    stream: TcpStream,
-    peer: SocketAddr,
-    state: Arc<State>,
-) -> http1::UpgradeableConnection<TokioIo<TcpStream>, impl hyper::service::Service<Request<Incoming>, Response = Response<Body>, Error = Infallible, Future = impl Future<Output = Result<Response<Body>, Infallible>>>> {
-    let mut builder = http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(state.settings.header_timeout)
-        .max_buf_size(32 * 1024)
-        .half_close(false);
-    let service = service_fn(move |request| {
-        let state = Arc::clone(&state);
-        async move { Ok::<_, Infallible>(handle(request, peer, &state).await) }
-    });
-    builder.serve_connection(TokioIo::new(stream), service).with_upgrades()
-}
-
 fn full(text: impl Into<Bytes>) -> Body {
-    Full::new(text.into()).map_err(|never| -> BoxError { match never {} }).boxed()
+    Full::new(text.into())
+        .map_err(|never| -> BoxError { match never {} })
+        .boxed()
 }
 
 fn respond(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body> {
@@ -231,7 +251,10 @@ fn respond(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Re
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
     response
 }
@@ -241,7 +264,9 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
 }
 
 fn closing(mut response: Response<Body>) -> Response<Body> {
-    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
     response
 }
 
@@ -260,9 +285,16 @@ fn is_prefetch(headers: &HeaderMap) -> bool {
         || says("x-moz", &["prefetch"])
 }
 
-async fn handle(request: Request<Incoming>, peer: SocketAddr, state: &Arc<State>) -> Response<Body> {
+async fn handle(
+    request: Request<Incoming>,
+    peer: SocketAddr,
+    state: &Arc<State>,
+) -> Response<Body> {
     let who = state.settings.proxies.resolve(peer.ip(), request.headers());
-    let target = request.uri().path_and_query().map_or_else(|| request.uri().path().to_owned(), |pq| pq.as_str().to_owned());
+    let target = request.uri().path_and_query().map_or_else(
+        || request.uri().path().to_owned(),
+        |pq| pq.as_str().to_owned(),
+    );
     let ask = Ask {
         who,
         method: request.method().as_str(),
@@ -293,7 +325,9 @@ async fn handle(request: Request<Incoming>, peer: SocketAddr, state: &Arc<State>
         Decision::Spent => closing(plain(StatusCode::FORBIDDEN, "403 Forbidden\n")),
         Decision::Busy => {
             let mut response = closing(plain(StatusCode::SERVICE_UNAVAILABLE, "Try again later\n"));
-            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
             response
         }
         Decision::Trap { path, guard } => {
@@ -315,19 +349,26 @@ fn trap_page(state: &State, path: &str, guard: Guard) -> Response<Body> {
     let chunks = page::listing(state.trap.key(), path);
     let drip = state.settings.drip;
     let deadline = Instant::now() + state.settings.response_time;
-    let stream = futures_util::stream::unfold((chunks, guard), move |(mut chunks, guard)| async move {
-        let chunk = chunks.next()?;
-        tokio::time::sleep(drip).await;
-        if Instant::now() >= deadline || !guard.allow(chunk.len()) {
-            return None;
-        }
-        Some((Ok::<_, BoxError>(Frame::data(chunk)), (chunks, guard)))
-    });
+    let stream =
+        futures_util::stream::unfold((chunks, guard), move |(mut chunks, guard)| async move {
+            let chunk = chunks.next()?;
+            tokio::time::sleep(drip).await;
+            if Instant::now() >= deadline || !guard.allow(chunk.len()) {
+                return None;
+            }
+            Some((Ok::<_, BoxError>(Frame::data(chunk)), (chunks, guard)))
+        });
     let mut response = Response::new(BodyExt::boxed(StreamBody::new(stream)));
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -344,7 +385,10 @@ const HOP_BY_HOP: [&str; 7] = [
 fn wants_upgrade(headers: &HeaderMap) -> bool {
     headers.contains_key(header::UPGRADE)
         && headers.get_all(header::CONNECTION).iter().any(|value| {
-            value.to_str().is_ok_and(|text| text.split(',').any(|token| token.trim().eq_ignore_ascii_case("upgrade")))
+            value.to_str().is_ok_and(|text| {
+                text.split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+            })
         })
 }
 
@@ -395,20 +439,36 @@ async fn forward(
         parts.headers.insert("x-forwarded-for", value);
     }
     strip_hop_by_hop(&mut parts.headers, upgrade);
-    let path = parts.uri.path_and_query().map_or("/", hyper::http::uri::PathAndQuery::as_str);
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or("/", hyper::http::uri::PathAndQuery::as_str);
     let Ok(uri) = Uri::builder()
         .scheme("http")
-        .authority(upstream.authority().cloned().unwrap_or_else(|| hyper::http::uri::Authority::from_static("127.0.0.1:1")))
+        .authority(
+            upstream
+                .authority()
+                .cloned()
+                .unwrap_or_else(|| hyper::http::uri::Authority::from_static("127.0.0.1:1")),
+        )
         .path_and_query(path)
         .build()
     else {
         return plain(StatusCode::BAD_REQUEST, "Bad request\n");
     };
     let mut outgoing = Request::new(body);
-    *outgoing.method_mut() = if parts.method == Method::CONNECT { Method::GET } else { parts.method };
+    *outgoing.method_mut() = if parts.method == Method::CONNECT {
+        Method::GET
+    } else {
+        parts.method
+    };
     *outgoing.uri_mut() = uri;
     *outgoing.headers_mut() = parts.headers;
-    let answer = tokio::time::timeout(state.settings.upstream_timeout, state.client.request(outgoing)).await;
+    let answer = tokio::time::timeout(
+        state.settings.upstream_timeout,
+        state.client.request(outgoing),
+    )
+    .await;
     let mut answer = match answer {
         Ok(Ok(answer)) => answer,
         Ok(Err(_)) => return plain(StatusCode::BAD_GATEWAY, "Bad gateway\n"),
@@ -426,6 +486,8 @@ async fn forward(
             }
         });
     }
-    let body = body.map_err(|error| -> BoxError { Box::new(error) }).boxed();
+    let body = body
+        .map_err(|error| -> BoxError { Box::new(error) })
+        .boxed();
     Response::from_parts(parts, body)
 }

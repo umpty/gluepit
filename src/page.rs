@@ -9,9 +9,37 @@ pub const ENTRIES: usize = 36;
 const PER_CHUNK: usize = 6;
 
 const WORDS: [&str; 32] = [
-    "db", "dump", "users", "config", "www", "mail", "sql", "site", "data", "old", "keys", "logs",
-    "export", "media", "uploads", "staging", "admin", "files", "nightly", "weekly", "shop",
-    "customers", "orders", "backup", "snapshot", "restore", "web", "app", "env", "cert", "crm",
+    "db",
+    "dump",
+    "users",
+    "config",
+    "www",
+    "mail",
+    "sql",
+    "site",
+    "data",
+    "old",
+    "keys",
+    "logs",
+    "export",
+    "media",
+    "uploads",
+    "staging",
+    "admin",
+    "files",
+    "nightly",
+    "weekly",
+    "shop",
+    "customers",
+    "orders",
+    "backup",
+    "snapshot",
+    "restore",
+    "web",
+    "app",
+    "env",
+    "cert",
+    "crm",
     "wiki",
 ];
 
@@ -63,7 +91,11 @@ pub fn robots_lines(layout: &Layout) -> String {
 
 pub fn listing(key: &Key, path: &str) -> impl Iterator<Item = Bytes> + use<> {
     let key = key.clone();
-    let folder = if path.ends_with('/') { path.to_owned() } else { format!("{path}/") };
+    let folder = if path.ends_with('/') {
+        path.to_owned()
+    } else {
+        format!("{path}/")
+    };
     let mut next = 0usize;
     let mut stage = 0u8;
     std::iter::from_fn(move || match stage {
@@ -168,6 +200,9 @@ mod tests {
         assert_eq!(Status::Unauthorized.code(), 401);
         assert_eq!(Status::Forbidden.code(), 403);
         assert!(hidden_link(&layout).contains("display:none"));
-        assert_eq!(robots_lines(&layout), "User-agent: *\nDisallow: /backup-archive/\n");
+        assert_eq!(
+            robots_lines(&layout),
+            "User-agent: *\nDisallow: /backup-archive/\n"
+        );
     }
 }

@@ -50,7 +50,14 @@ impl Trap {
         notifier: Arc<Notifier>,
         verbose: bool,
     ) -> Self {
-        Self { key, layout, status, clients, notifier, verbose }
+        Self {
+            key,
+            layout,
+            status,
+            clients,
+            notifier,
+            verbose,
+        }
     }
 
     pub fn key(&self) -> &Key {
@@ -78,10 +85,15 @@ impl Trap {
         match self.layout.classify(ask.target) {
             Route::Other => Decision::Pass,
             Route::Bait => {
-                if reading && !ask.prefetch && self.clients.bait(ClientId::new(ask.who.address), now) && self.verbose
+                if reading
+                    && !ask.prefetch
+                    && self.clients.bait(ClientId::new(ask.who.address), now)
+                    && self.verbose
                 {
-                    self.notifier
-                        .note(&format!("{} asked for the bait and was shown the error page", ask.who.address));
+                    self.notifier.note(&format!(
+                        "{} asked for the bait and was shown the error page",
+                        ask.who.address
+                    ));
                 }
                 Decision::Refuse
             }
@@ -152,46 +164,37 @@ pub fn is_internal(address: IpAddr) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-    use crate::alert::Log;
+    use crate::alert::{Capture, Log};
     use crate::clients::Limits;
 
-    #[derive(Clone, Default)]
-    pub(crate) struct Lines(pub(crate) Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Lines {
-        pub(crate) fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-        }
-    }
-
-    pub(crate) fn trap(limits: Limits) -> (Trap, Lines) {
+    pub(crate) fn trap(limits: Limits) -> (Trap, Capture) {
         let key = Key::from_bytes([9; 32]);
         let layout = Layout::new("backup-archive", &key).unwrap();
-        let lines = Lines::default();
+        let lines = Capture::default();
         let notifier = Arc::new(Notifier::new(Some(Log::new(lines.clone())), None));
         let clients = Clients::new(limits);
-        (Trap::new(key, layout, Status::Forbidden, clients, notifier, true), lines)
+        (
+            Trap::new(key, layout, Status::Forbidden, clients, notifier, true),
+            lines,
+        )
     }
 
     pub(crate) fn who(last: u8) -> Who {
-        Who { address: IpAddr::from([198, 51, 100, last]), source: Source::Connection, doubt: false }
+        Who {
+            address: IpAddr::from([198, 51, 100, last]),
+            source: Source::Connection,
+            doubt: false,
+        }
     }
 
-    fn get<'a>(who: Who, target: &'a str) -> Ask<'a> {
-        Ask { who, method: "GET", target, prefetch: false }
+    fn get(who: Who, target: &str) -> Ask<'_> {
+        Ask {
+            who,
+            method: "GET",
+            target,
+            prefetch: false,
+        }
     }
 
     fn kind(decision: &Decision) -> &'static str {
@@ -205,8 +208,12 @@ pub(crate) mod tests {
         }
     }
 
-    fn caught_lines(lines: &Lines) -> usize {
-        lines.text().lines().filter(|line| line.contains(": caught ")).count()
+    fn caught_lines(lines: &Capture) -> usize {
+        lines
+            .text()
+            .lines()
+            .filter(|line| line.contains(": caught "))
+            .count()
     }
 
     #[test]
@@ -215,7 +222,10 @@ pub(crate) mod tests {
         let now = Instant::now();
         let note = trap.layout().note().to_owned();
         assert_eq!(kind(&trap.decide(&get(who(1), "/"), now)), "pass");
-        assert_eq!(kind(&trap.decide(&get(who(1), "/backup-archive/"), now)), "refuse");
+        assert_eq!(
+            kind(&trap.decide(&get(who(1), "/backup-archive/"), now)),
+            "refuse"
+        );
         assert_eq!(caught_lines(&lines), 0);
         for _ in 0..5 {
             let decision = trap.decide(&get(who(1), &note), now);
@@ -231,7 +241,12 @@ pub(crate) mod tests {
         let now = Instant::now();
         for target in ["/backup-archive/", "/backup-archive/x", "/backup-archive"] {
             for method in ["GET", "HEAD", "POST", "OPTIONS"] {
-                let ask = Ask { who: who(2), method, target, prefetch: false };
+                let ask = Ask {
+                    who: who(2),
+                    method,
+                    target,
+                    prefetch: false,
+                };
                 assert_eq!(kind(&trap.decide(&ask, now)), "refuse");
             }
         }
@@ -246,7 +261,10 @@ pub(crate) mod tests {
         let note = trap.layout().note().to_owned();
         assert_eq!(kind(&trap.decide(&get(who(3), &note), now)), "not found");
         trap.decide(&get(who(4), "/backup-archive/"), now);
-        assert_eq!(kind(&trap.decide(&get(who(3), &format!("{note}a/b/")), now)), "not found");
+        assert_eq!(
+            kind(&trap.decide(&get(who(3), &format!("{note}a/b/")), now)),
+            "not found"
+        );
         assert_eq!(caught_lines(&lines), 0);
         assert_eq!(trap.clients().known(), 1);
     }
@@ -256,8 +274,16 @@ pub(crate) mod tests {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
         let note = trap.layout().note().to_owned();
-        let prefetch = |target| Ask { who: who(5), method: "GET", target, prefetch: true };
-        assert_eq!(kind(&trap.decide(&prefetch("/backup-archive/"), now)), "refuse");
+        let prefetch = |target| Ask {
+            who: who(5),
+            method: "GET",
+            target,
+            prefetch: true,
+        };
+        assert_eq!(
+            kind(&trap.decide(&prefetch("/backup-archive/"), now)),
+            "refuse"
+        );
         assert_eq!(kind(&trap.decide(&prefetch(&note), now)), "not found");
         assert_eq!(trap.clients().known(), 0);
         trap.decide(&get(who(5), "/backup-archive/"), now);
@@ -272,7 +298,12 @@ pub(crate) mod tests {
         let note = trap.layout().note().to_owned();
         trap.decide(&get(who(6), "/backup-archive/"), now);
         for method in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
-            let ask = Ask { who: who(6), method, target: &note, prefetch: false };
+            let ask = Ask {
+                who: who(6),
+                method,
+                target: &note,
+                prefetch: false,
+            };
             assert_eq!(kind(&trap.decide(&ask, now)), "not found", "{method}");
         }
         assert_eq!(caught_lines(&lines), 0);
@@ -282,14 +313,22 @@ pub(crate) mod tests {
     fn a_post_to_the_bait_is_not_taking_it() {
         let (trap, _) = trap(Limits::default());
         let now = Instant::now();
-        let ask = Ask { who: who(7), method: "POST", target: "/backup-archive/", prefetch: false };
+        let ask = Ask {
+            who: who(7),
+            method: "POST",
+            target: "/backup-archive/",
+            prefetch: false,
+        };
         assert_eq!(kind(&trap.decide(&ask, now)), "refuse");
         assert_eq!(trap.clients().known(), 0);
     }
 
     #[test]
     fn a_busy_trap_still_alerts_once() {
-        let limits = Limits { trap_connections: 0, ..Limits::default() };
+        let limits = Limits {
+            trap_connections: 0,
+            ..Limits::default()
+        };
         let (trap, lines) = trap(limits);
         let now = Instant::now();
         let note = trap.layout().note().to_owned();
@@ -301,7 +340,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_spent_trap_says_so_once_in_the_log() {
-        let limits = Limits { requests: 2, ..Limits::default() };
+        let limits = Limits {
+            requests: 2,
+            ..Limits::default()
+        };
         let (trap, lines) = trap(limits);
         let now = Instant::now();
         let note = trap.layout().note().to_owned();
@@ -323,17 +365,34 @@ pub(crate) mod tests {
         let now = Instant::now();
         for (doubt, expected) in [(true, true), (false, false)] {
             let (trap, lines) = trap(Limits::default());
-            let client = Who { address: "127.0.0.1".parse().unwrap(), source: Source::Connection, doubt };
+            let client = Who {
+                address: "127.0.0.1".parse().unwrap(),
+                source: Source::Connection,
+                doubt,
+            };
             trap.decide(&get(client, "/backup-archive/"), now);
             trap.decide(&get(client, trap.layout().note()), now);
-            let warned = lines.text().contains("warning: the address may be the address of a proxy");
+            let warned = lines
+                .text()
+                .contains("warning: the address may be the address of a proxy");
             assert_eq!(warned, expected);
         }
     }
 
     #[test]
     fn internal_addresses_are_known() {
-        for internal in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fc00::1", "fe80::1", "::ffff:10.0.0.1"] {
+        for internal in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
             assert!(is_internal(internal.parse().unwrap()), "{internal}");
         }
         for public in ["198.51.100.1", "8.8.8.8", "100.128.0.1", "2001:db8::1"] {

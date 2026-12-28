@@ -12,5 +12,5 @@ pub mod robots;
 pub mod route;
 pub mod server;
 pub mod text;
-pub mod watch;
 pub mod trap;
+pub mod watch;

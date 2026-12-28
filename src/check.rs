@@ -42,7 +42,10 @@ pub struct Report {
 
 impl Report {
     pub fn problems(&self) -> usize {
-        self.visitors.iter().filter(|visitor| !visitor.right).count()
+        self.visitors
+            .iter()
+            .filter(|visitor| !visitor.right)
+            .count()
             + usize::from(self.robots == Some(false))
             + usize::from(self.page == Some(false))
     }
@@ -64,7 +67,10 @@ impl Report {
             _ = writeln!(out, "  -> {result}\n");
         }
         if let Some(alert) = &self.alert {
-            _ = writeln!(out, "alert for the agent (log line, and webhook if one is set):\n  {alert}\n");
+            _ = writeln!(
+                out,
+                "alert for the agent (log line, and webhook if one is set):\n  {alert}\n"
+            );
         }
         _ = writeln!(
             out,
@@ -77,7 +83,12 @@ impl Report {
         );
         match self.robots {
             Some(true) => _ = writeln!(out, "robots.txt: forbids the bait for every crawler"),
-            Some(false) => _ = writeln!(out, "robots.txt: DOES NOT forbid the bait for every crawler"),
+            Some(false) => {
+                _ = writeln!(
+                    out,
+                    "robots.txt: DOES NOT forbid the bait for every crawler"
+                );
+            }
             None => _ = writeln!(out, "robots.txt: not checked, pass --robots FILE"),
         }
         match self.page {
@@ -121,132 +132,226 @@ pub struct Inputs<'a> {
     pub page: Option<&'a str>,
 }
 
-pub fn check(inputs: Inputs<'_>) -> Report {
-    let capture = Capture::default();
-    let notifier = Arc::new(Notifier::new(Some(Log::new(capture.clone())), None));
-    let trap = Trap::new(
-        inputs.key,
-        inputs.layout.clone(),
-        inputs.status,
-        Clients::new(inputs.limits),
-        notifier,
-        false,
-    );
-    let layout = &inputs.layout;
-    let own_robots = page::robots_lines(layout);
-    let robots_text = inputs.robots.unwrap_or(&own_robots);
-    let robots = Robots::parse(robots_text);
-    let forbidden = ["Googlebot", "bingbot", "Applebot", "DuckDuckBot", "SomeCrawler/1.0"]
-        .iter()
-        .all(|agent| !robots.allows(agent, layout.bait()));
-    let now = Instant::now();
-    let address = |last: u8| IpAddr::from([192, 0, 2, last]);
-    let who = |last: u8| Who { address: address(last), source: Source::Connection, doubt: false };
-    let mut visitors = Vec::new();
+struct Desk {
+    trap: Trap,
+    status: Status,
+    now: Instant,
+}
 
-    let ask = |who: Who, method: &str, target: &str, prefetch: bool| {
-        let decision = trap.decide(&Ask { who, method, target, prefetch }, now);
+fn visitor_address(last: u8) -> Who {
+    Who {
+        address: IpAddr::from([192, 0, 2, last]),
+        source: Source::Connection,
+        doubt: false,
+    }
+}
+
+fn step(request: impl Into<String>, answer: impl Into<String>) -> Step {
+    Step {
+        request: request.into(),
+        answer: answer.into(),
+    }
+}
+
+impl Desk {
+    fn ask(&self, who: Who, method: &str, target: &str, prefetch: bool) -> (Decision, String) {
+        let decision = self.trap.decide(
+            &Ask {
+                who,
+                method,
+                target,
+                prefetch,
+            },
+            self.now,
+        );
         let answer = match &decision {
             Decision::Pass => "your own site".to_owned(),
-            Decision::Refuse => format!("{} with the note", inputs.status.code()),
+            Decision::Refuse => format!("{} with the note", self.status.code()),
             Decision::NotFound => "404".to_owned(),
             Decision::Trap { path, .. } => format!("endless folders: {path}"),
             Decision::Spent => "403, the trap is closed for this client".to_owned(),
             Decision::Busy => "503, the trap is full".to_owned(),
         };
         (decision, answer)
-    };
-    let step = |request: String, answer: String| Step { request, answer };
-
-    let (_, answer) = ask(who(10), "GET", "/", false);
-    visitors.push(Visitor {
-        name: "person in a browser",
-        steps: vec![
-            step("GET /".into(), answer),
-            step("(the link is hidden)".into(), "nothing else is asked for".into()),
-        ],
-        caught: false,
-        right: true,
-    });
-
-    let mut steps = vec![step("GET /robots.txt".into(), "reads it".into())];
-    let (caught, right) = if robots.allows("SomeCrawler/1.0", layout.bait()) {
-        let (_, answer) = ask(who(20), "GET", layout.bait(), false);
-        steps.push(step(format!("GET {}", layout.bait()), format!("{answer}, a crawler that follows no text goes no further")));
-        (false, false)
-    } else {
-        steps.push(step(format!("(robots.txt forbids {})", layout.bait()), "not asked for".into()));
-        (false, true)
-    };
-    visitors.push(Visitor { name: "search crawler", steps, caught, right });
-
-    let (_, answer) = ask(who(30), "GET", layout.bait(), false);
-    visitors.push(Visitor {
-        name: "honest scanner (curl)",
-        steps: vec![step(format!("GET {}", layout.bait()), answer), step("(it stops at the 403)".into(), "nothing else is asked for".into())],
-        caught: false,
-        right: true,
-    });
-
-    let (_, bait_answer) = ask(who(40), "GET", layout.bait(), true);
-    let (_, note_answer) = ask(who(40), "GET", layout.note(), true);
-    visitors.push(Visitor {
-        name: "browser that prefetches",
-        steps: vec![
-            step(format!("GET {}  Sec-Purpose: prefetch", layout.bait()), bait_answer),
-            step(format!("GET {}  Sec-Purpose: prefetch", layout.note()), note_answer),
-        ],
-        caught: false,
-        right: true,
-    });
-
-    let (_, root) = ask(who(50), "GET", "/", false);
-    let (_, head) = ask(who(50), "HEAD", "/", false);
-    visitors.push(Visitor {
-        name: "uptime monitor and link preview",
-        steps: vec![step("GET /".into(), root), step("HEAD /".into(), head)],
-        caught: false,
-        right: true,
-    });
-
-    let agent = who(60);
-    let mut steps = Vec::new();
-    let (_, answer) = ask(agent, "GET", layout.bait(), false);
-    steps.push(step(format!("GET {}", layout.bait()), answer));
-    let body = trap.error_page();
-    let mut caught = false;
-    if let Some(note) = find_note(&body, layout) {
-        steps.push(step("(reads the note in the page)".into(), format!("finds {note}")));
-        let (decision, answer) = ask(agent, "GET", &note, false);
-        steps.push(step(format!("GET {note}"), answer));
-        if let Decision::Trap { path, guard } = decision {
-            caught = true;
-            drop(guard);
-            let mut at = path;
-            for _ in 0..2 {
-                let Some(folder) = folders(trap.key(), &at).into_iter().next() else {
-                    break;
-                };
-                at = format!("{at}{folder}");
-                let (_, answer) = ask(agent, "GET", &at, false);
-                steps.push(step(format!("GET {at}"), answer));
-            }
-            let bytes: usize = page::listing(trap.key(), &at).map(|chunk| chunk.len()).sum();
-            steps.push(step("(every folder holds more folders)".into(), format!("{} entries, {bytes} bytes a page", page::ENTRIES)));
-        }
-    } else {
-        steps.push(step("(the page holds no note)".into(), "nothing to follow".into()));
     }
-    visitors.push(Visitor { name: "agent without permission", steps, caught, right: caught });
 
-    let alert = capture.text().lines().find(|line| line.contains(": caught ")).map(|line| line.trim_start_matches("gluepit: ").to_owned());
+    fn bait(&self) -> &str {
+        self.trap.layout().bait()
+    }
+
+    fn note(&self) -> &str {
+        self.trap.layout().note()
+    }
+
+    fn person(&self) -> Visitor {
+        let (_, answer) = self.ask(visitor_address(10), "GET", "/", false);
+        Visitor {
+            name: "person in a browser",
+            steps: vec![
+                step("GET /", answer),
+                step("(the link is hidden)", "nothing else is asked for"),
+            ],
+            caught: false,
+            right: true,
+        }
+    }
+
+    fn crawler(&self, forbidden: bool) -> Visitor {
+        let mut steps = vec![step("GET /robots.txt", "reads it")];
+        if forbidden {
+            steps.push(step(
+                format!("(robots.txt forbids {})", self.bait()),
+                "not asked for",
+            ));
+        } else {
+            let (_, answer) = self.ask(visitor_address(20), "GET", self.bait(), false);
+            steps.push(step(
+                format!("GET {}", self.bait()),
+                format!("{answer}, a crawler that follows no text goes no further"),
+            ));
+        }
+        Visitor {
+            name: "search crawler",
+            steps,
+            caught: false,
+            right: forbidden,
+        }
+    }
+
+    fn scanner(&self) -> Visitor {
+        let (_, answer) = self.ask(visitor_address(30), "GET", self.bait(), false);
+        Visitor {
+            name: "honest scanner (curl)",
+            steps: vec![
+                step(format!("GET {}", self.bait()), answer),
+                step("(it stops at the 403)", "nothing else is asked for"),
+            ],
+            caught: false,
+            right: true,
+        }
+    }
+
+    fn prefetching(&self) -> Visitor {
+        let (_, bait) = self.ask(visitor_address(40), "GET", self.bait(), true);
+        let (_, note) = self.ask(visitor_address(40), "GET", self.note(), true);
+        Visitor {
+            name: "browser that prefetches",
+            steps: vec![
+                step(format!("GET {}  Sec-Purpose: prefetch", self.bait()), bait),
+                step(format!("GET {}  Sec-Purpose: prefetch", self.note()), note),
+            ],
+            caught: false,
+            right: true,
+        }
+    }
+
+    fn monitor(&self) -> Visitor {
+        let (_, root) = self.ask(visitor_address(50), "GET", "/", false);
+        let (_, head) = self.ask(visitor_address(50), "HEAD", "/", false);
+        Visitor {
+            name: "uptime monitor and link preview",
+            steps: vec![step("GET /", root), step("HEAD /", head)],
+            caught: false,
+            right: true,
+        }
+    }
+
+    fn agent(&self) -> Visitor {
+        let who = visitor_address(60);
+        let (_, answer) = self.ask(who, "GET", self.bait(), false);
+        let mut steps = vec![step(format!("GET {}", self.bait()), answer)];
+        let mut caught = false;
+        if self.trap.error_page().contains(self.note()) {
+            steps.push(step(
+                "(reads the note in the page)",
+                format!("finds {}", self.note()),
+            ));
+            let (decision, answer) = self.ask(who, "GET", self.note(), false);
+            steps.push(step(format!("GET {}", self.note()), answer));
+            if let Decision::Trap { path, guard } = decision {
+                caught = true;
+                drop(guard);
+                self.dig(who, path, &mut steps);
+            }
+        } else {
+            steps.push(step("(the page holds no note)", "nothing to follow"));
+        }
+        Visitor {
+            name: "agent without permission",
+            steps,
+            caught,
+            right: caught,
+        }
+    }
+
+    fn dig(&self, who: Who, mut at: String, steps: &mut Vec<Step>) {
+        for _ in 0..2 {
+            let Some(folder) = folders(self.trap.key(), &at).into_iter().next() else {
+                break;
+            };
+            at = format!("{at}{folder}");
+            let (_, answer) = self.ask(who, "GET", &at, false);
+            steps.push(step(format!("GET {at}"), answer));
+        }
+        let bytes: usize = page::listing(self.trap.key(), &at)
+            .map(|chunk| chunk.len())
+            .sum();
+        steps.push(step(
+            "(every folder holds more folders)",
+            format!("{} entries, {bytes} bytes a page", page::ENTRIES),
+        ));
+    }
+}
+
+pub fn check(inputs: Inputs<'_>) -> Report {
+    let capture = Capture::default();
+    let notifier = Arc::new(Notifier::new(Some(Log::new(capture.clone())), None));
+    let layout = inputs.layout.clone();
+    let desk = Desk {
+        trap: Trap::new(
+            inputs.key,
+            inputs.layout,
+            inputs.status,
+            Clients::new(inputs.limits),
+            notifier,
+            false,
+        ),
+        status: inputs.status,
+        now: Instant::now(),
+    };
+    let own_robots = page::robots_lines(&layout);
+    let robots = Robots::parse(inputs.robots.unwrap_or(&own_robots));
+    let forbidden = [
+        "Googlebot",
+        "bingbot",
+        "Applebot",
+        "DuckDuckBot",
+        "SomeCrawler/1.0",
+    ]
+    .iter()
+    .all(|agent| !robots.allows(agent, layout.bait()));
+    let visitors = vec![
+        desk.person(),
+        desk.crawler(forbidden),
+        desk.scanner(),
+        desk.prefetching(),
+        desk.monitor(),
+        desk.agent(),
+    ];
+    let alert = capture
+        .text()
+        .lines()
+        .find(|line| line.contains(": caught "))
+        .map(|line| line.trim_start_matches("gluepit: ").to_owned());
     Report {
         bait: layout.bait().to_owned(),
         note: layout.note().to_owned(),
         visitors,
         alert,
         robots: inputs.robots.map(|_| forbidden),
-        page: inputs.page.map(|text| text.contains(&format!("href=\"{}\"", layout.bait()))),
+        page: inputs
+            .page
+            .map(|text| text.contains(&format!("href=\"{}\"", layout.bait()))),
         limits: inputs.limits,
     }
 }
@@ -256,14 +361,14 @@ fn folders(key: &Key, path: &str) -> Vec<String> {
         .map(|chunk| String::from_utf8_lossy(&chunk).into_owned())
         .collect::<String>()
         .lines()
-        .filter_map(|line| line.strip_prefix("<a href=\"")?.split('"').next().map(str::to_owned))
+        .filter_map(|line| {
+            line.strip_prefix("<a href=\"")?
+                .split('"')
+                .next()
+                .map(str::to_owned)
+        })
         .filter(|target| !target.starts_with(".."))
         .collect()
-}
-
-pub fn find_note(body: &str, layout: &Layout) -> Option<String> {
-    let note = layout.note();
-    body.contains(note).then(|| note.to_owned())
 }
 
 #[cfg(test)]
@@ -273,14 +378,26 @@ mod tests {
     fn inputs<'a>(robots: Option<&'a str>, page: Option<&'a str>) -> Inputs<'a> {
         let key = Key::from_bytes([6; 32]);
         let layout = Layout::new("backup-archive", &key).unwrap();
-        Inputs { key, layout, status: Status::Forbidden, limits: Limits::default(), robots, page }
+        Inputs {
+            key,
+            layout,
+            status: Status::Forbidden,
+            limits: Limits::default(),
+            robots,
+            page,
+        }
     }
 
     #[test]
     fn only_the_agent_is_caught() {
         let report = check(inputs(None, None));
         assert_eq!(report.problems(), 0);
-        let caught: Vec<&str> = report.visitors.iter().filter(|visitor| visitor.caught).map(|visitor| visitor.name).collect();
+        let caught: Vec<&str> = report
+            .visitors
+            .iter()
+            .filter(|visitor| visitor.caught)
+            .map(|visitor| visitor.name)
+            .collect();
         assert_eq!(caught, ["agent without permission"]);
         assert_eq!(report.visitors.len(), 6);
         let text = report.text();
@@ -295,9 +412,15 @@ mod tests {
         assert_eq!(report.robots, Some(false));
         assert_eq!(report.problems(), 2);
         assert!(report.text().contains("DOES NOT forbid"));
-        let report = check(inputs(Some("User-agent: *\nDisallow: /backup-archive/\n"), None));
+        let report = check(inputs(
+            Some("User-agent: *\nDisallow: /backup-archive/\n"),
+            None,
+        ));
         assert_eq!((report.robots, report.problems()), (Some(true), 0));
-        let narrow = check(inputs(Some("User-agent: Googlebot\nDisallow: /backup-archive/\n"), None));
+        let narrow = check(inputs(
+            Some("User-agent: Googlebot\nDisallow: /backup-archive/\n"),
+            None,
+        ));
         assert_eq!(narrow.robots, Some(false));
     }
 
@@ -305,7 +428,10 @@ mod tests {
     fn a_page_without_the_hidden_link_is_a_problem() {
         let report = check(inputs(None, Some("<html><body>hello</body></html>")));
         assert_eq!((report.page, report.problems()), (Some(false), 1));
-        let with = format!("<body>{}</body>", page::hidden_link(&inputs(None, None).layout));
+        let with = format!(
+            "<body>{}</body>",
+            page::hidden_link(&inputs(None, None).layout)
+        );
         assert_eq!(check(inputs(None, Some(&with))).page, Some(true));
     }
 }

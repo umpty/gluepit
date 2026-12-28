@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use lru::LruCache;
 
 pub const BAIT_WINDOW: Duration = Duration::from_secs(3600);
-pub const MEMORY: Duration = Duration::from_secs(24 * 3600);
+pub const MEMORY: Duration = Duration::from_hours(24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -24,7 +24,7 @@ impl Default for Limits {
         Self {
             requests: 500,
             bytes: 2 * 1024 * 1024,
-            time: Duration::from_secs(15 * 60),
+            time: Duration::from_mins(15),
             connections: 2,
             trap_connections: 256,
             table: 50_000,
@@ -49,7 +49,7 @@ impl ClientId {
                 octets[8..].fill(0);
                 Self(IpAddr::V6(Ipv6Addr::from(octets)))
             }
-            other => Self(other),
+            other @ IpAddr::V4(_) => Self(other),
         }
     }
 }
@@ -110,7 +110,9 @@ impl Clients {
     }
 
     fn lock(&self) -> MutexGuard<'_, LruCache<ClientId, Entry>> {
-        self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn trapped_connections(&self) -> usize {
@@ -131,10 +133,10 @@ impl Clients {
 
     pub fn bait(&self, id: ClientId, now: Instant) -> bool {
         let mut table = self.lock();
-        if let Some(entry) = table.get_mut(&id) {
-            if now.saturating_duration_since(entry.since) < MEMORY {
-                return false;
-            }
+        if let Some(entry) = table.get_mut(&id)
+            && now.saturating_duration_since(entry.since) < MEMORY
+        {
+            return false;
         }
         table.put(
             id,
@@ -207,7 +209,10 @@ impl Clients {
         entry.connections += 1;
         entry.requests += 1;
         Enter::Caught {
-            guard: Guard { clients: Arc::clone(self), id },
+            guard: Guard {
+                clients: Arc::clone(self),
+                id,
+            },
             first,
         }
     }
@@ -265,7 +270,10 @@ mod tests {
     #[test]
     fn a_stranger_who_never_took_the_bait_is_not_let_in() {
         let clients = Clients::new(small());
-        assert!(matches!(clients.enter(id(1), Instant::now()), Enter::Stranger));
+        assert!(matches!(
+            clients.enter(id(1), Instant::now()),
+            Enter::Stranger
+        ));
         assert_eq!(clients.known(), 0);
     }
 
@@ -291,7 +299,10 @@ mod tests {
         let clients = Clients::new(small());
         let now = Instant::now();
         clients.bait(id(1), now);
-        assert!(matches!(clients.enter(id(1), now + BAIT_WINDOW), Enter::Stranger));
+        assert!(matches!(
+            clients.enter(id(1), now + BAIT_WINDOW),
+            Enter::Stranger
+        ));
     }
 
     #[test]
@@ -300,7 +311,10 @@ mod tests {
         let now = Instant::now();
         clients.bait(id(1), now);
         drop(clients.enter(id(1), now));
-        assert!(matches!(clients.enter(id(1), now + MEMORY), Enter::Stranger));
+        assert!(matches!(
+            clients.enter(id(1), now + MEMORY),
+            Enter::Stranger
+        ));
         assert!(clients.bait(id(1), now + MEMORY));
     }
 
@@ -359,7 +373,10 @@ mod tests {
         }
         let first = clients.enter(id(1), now);
         let second = clients.enter(id(1), now);
-        assert!(matches!((&first, &second), (Enter::Caught { .. }, Enter::Caught { .. })));
+        assert!(matches!(
+            (&first, &second),
+            (Enter::Caught { .. }, Enter::Caught { .. })
+        ));
         assert!(matches!(clients.enter(id(1), now), Enter::Busy(_)));
         let third = clients.enter(id(2), now);
         assert!(matches!(third, Enter::Caught { .. }));

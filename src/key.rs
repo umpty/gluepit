@@ -97,8 +97,7 @@ impl Key {
             options.mode(0o600);
         }
         let mut file = options.open(path).map_err(io_error)?;
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        writeln!(file, "{hex}").map_err(io_error)?;
+        writeln!(file, "{}", hex(&bytes)).map_err(io_error)?;
         file.sync_all().map_err(io_error)?;
         Ok(Self(bytes))
     }
@@ -126,7 +125,11 @@ impl Key {
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        _ = write!(out, "{byte:02x}");
+        out
+    })
 }
 
 #[cfg(test)]
@@ -163,7 +166,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("none");
         assert!(matches!(Key::load(&missing), Err(KeyError::Missing(_))));
-        for (name, content) in [("short", "abc".as_bytes()), ("binary", &[0xff, 0xfe][..]), ("big", &[b'a'; 300][..])] {
+        for (name, content) in [
+            ("short", "abc".as_bytes()),
+            ("binary", &[0xff, 0xfe][..]),
+            ("big", &[b'a'; 300][..]),
+        ] {
             let path = directory.path().join(name);
             fs::write(&path, content).unwrap();
             #[cfg(unix)]
@@ -171,7 +178,10 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
             }
-            assert!(matches!(Key::load(&path), Err(KeyError::Invalid(_))), "{name}");
+            assert!(
+                matches!(Key::load(&path), Err(KeyError::Invalid(_))),
+                "{name}"
+            );
         }
     }
 

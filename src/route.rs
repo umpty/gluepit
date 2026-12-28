@@ -53,7 +53,11 @@ impl Layout {
         let Some(path) = normalize(target) else {
             return Route::Other;
         };
-        let with_slash = if path.ends_with('/') { path.clone() } else { format!("{path}/") };
+        let with_slash = if path.ends_with('/') {
+            path.clone()
+        } else {
+            format!("{path}/")
+        };
         if with_slash == self.note || path.starts_with(&self.note) {
             return Route::Note { path };
         }
@@ -104,7 +108,9 @@ fn percent_decode(raw: &str) -> Option<String> {
             index += 1;
         }
     }
-    String::from_utf8(out).ok().filter(|text| !text.contains('\0'))
+    String::from_utf8(out)
+        .ok()
+        .filter(|text| !text.contains('\0'))
 }
 
 #[cfg(test)]
@@ -124,9 +130,23 @@ mod tests {
         assert_eq!(layout.classify("/backup-archive/other/x"), Route::Bait);
         assert_eq!(layout.classify("/backup-archive/?a=1"), Route::Bait);
         assert!(matches!(layout.classify(&note), Route::Note { .. }));
-        assert!(matches!(layout.classify(&format!("{note}a/b/")), Route::Note { .. }));
-        assert!(matches!(layout.classify(note.trim_end_matches('/')), Route::Note { .. }));
-        for other in ["/", "/index.html", "/backup", "/backup-archives/", "/robots.txt", "*", ""] {
+        assert!(matches!(
+            layout.classify(&format!("{note}a/b/")),
+            Route::Note { .. }
+        ));
+        assert!(matches!(
+            layout.classify(note.trim_end_matches('/')),
+            Route::Note { .. }
+        ));
+        for other in [
+            "/",
+            "/index.html",
+            "/backup",
+            "/backup-archives/",
+            "/robots.txt",
+            "*",
+            "",
+        ] {
             assert_eq!(layout.classify(other), Route::Other, "{other}");
         }
     }
@@ -144,9 +164,14 @@ mod tests {
         ] {
             assert_eq!(layout.classify(&spelling), Route::Bait, "{spelling}");
         }
-        let encoded = note.replacen('/', "/", 1).replace("backup", "%62ackup");
+        let encoded = note.replace("backup", "%62ackup");
         assert!(matches!(layout.classify(&encoded), Route::Note { .. }));
-        for broken in ["/backup-archive/%zz", "/backup-archive/%", "/backup-archive/%ff", "/a%00b"] {
+        for broken in [
+            "/backup-archive/%zz",
+            "/backup-archive/%",
+            "/backup-archive/%ff",
+            "/a%00b",
+        ] {
             assert_eq!(layout.classify(broken), Route::Other, "{broken}");
         }
     }
@@ -167,7 +192,18 @@ mod tests {
     fn bait_names_are_checked() {
         let key = Key::from_bytes([1; 32]);
         assert_eq!(Layout::new("/zip/", &key).unwrap().bait(), "/zip/");
-        for bad in ["", "/", "a/b", "robots.txt", "..", ".x", "a b", "a?b", &"a".repeat(65), "caf\u{e9}"] {
+        for bad in [
+            "",
+            "/",
+            "a/b",
+            "robots.txt",
+            "..",
+            ".x",
+            "a b",
+            "a?b",
+            &"a".repeat(65),
+            "caf\u{e9}",
+        ] {
             assert!(Layout::new(bad, &key).is_err(), "{bad}");
         }
     }

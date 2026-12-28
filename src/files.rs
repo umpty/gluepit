@@ -11,8 +11,16 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
     let bait = layout.bait();
     let page = page::error_page(layout, status);
     let code = status.code();
-    let challenge = if status == Status::Unauthorized { "\n    add_header WWW-Authenticate 'Basic realm=\"archive\"' always;" } else { "" };
-    let caddy_challenge = if status == Status::Unauthorized { "\n    header WWW-Authenticate \"Basic realm=\\\"archive\\\"\"" } else { "" };
+    let challenge = if status == Status::Unauthorized {
+        "\n    add_header WWW-Authenticate 'Basic realm=\"archive\"' always;"
+    } else {
+        ""
+    };
+    let caddy_challenge = if status == Status::Unauthorized {
+        "\n    header WWW-Authenticate \"Basic realm=\\\"archive\\\"\""
+    } else {
+        ""
+    };
     vec![
         ("robots.txt", page::robots_lines(layout)),
         ("bait.html", page::hidden_link(layout)),
@@ -48,7 +56,9 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
-    #[error("{0} already exists with other content: pass --force to replace it, or choose another directory")]
+    #[error(
+        "{0} already exists with other content: pass --force to replace it, or choose another directory"
+    )]
     Differs(PathBuf),
     #[error("{0}: {1}")]
     Io(PathBuf, io::Error),
@@ -61,7 +71,11 @@ pub enum Written {
     Replaced,
 }
 
-pub fn write(directory: &Path, files: &[(&'static str, String)], force: bool) -> Result<Vec<(PathBuf, Written)>, WriteError> {
+pub fn write(
+    directory: &Path,
+    files: &[(&'static str, String)],
+    force: bool,
+) -> Result<Vec<(PathBuf, Written)>, WriteError> {
     let io_error = |path: &Path| {
         let path = path.to_path_buf();
         move |error| WriteError::Io(path, error)
@@ -110,10 +124,20 @@ mod tests {
                 assert!(content.contains(layout.bait()), "{name}");
                 assert!(!content.contains('\u{2014}'), "{name}");
             }
-            let lookup = |wanted: &str| files.iter().find(|(name, _)| *name == wanted).unwrap().1.clone();
+            let lookup = |wanted: &str| {
+                files
+                    .iter()
+                    .find(|(name, _)| *name == wanted)
+                    .unwrap()
+                    .1
+                    .clone()
+            };
             assert!(lookup("nginx-static.conf").contains(layout.note()));
             assert!(lookup("nginx.conf").contains("proxy_buffering off"));
-            assert_eq!(lookup("nginx-static.conf").contains("WWW-Authenticate"), status == Status::Unauthorized);
+            assert_eq!(
+                lookup("nginx-static.conf").contains("WWW-Authenticate"),
+                status == Status::Unauthorized
+            );
         }
     }
 
@@ -128,11 +152,17 @@ mod tests {
         fs::write(directory.path().join("robots.txt"), "mine").unwrap();
         let error = write(directory.path(), &files, false).unwrap_err();
         assert!(matches!(error, WriteError::Differs(_)));
-        assert_eq!(fs::read_to_string(directory.path().join("robots.txt")).unwrap(), "mine");
+        assert_eq!(
+            fs::read_to_string(directory.path().join("robots.txt")).unwrap(),
+            "mine"
+        );
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 7);
         let third = write(directory.path(), &files, true).unwrap();
         assert!(third.iter().any(|(_, state)| *state == Written::Replaced));
-        assert_eq!(fs::read_to_string(directory.path().join("robots.txt")).unwrap(), page::robots_lines(&layout()));
+        assert_eq!(
+            fs::read_to_string(directory.path().join("robots.txt")).unwrap(),
+            page::robots_lines(&layout())
+        );
     }
 
     #[test]
@@ -140,7 +170,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let blocker = directory.path().join("file");
         fs::write(&blocker, "x").unwrap();
-        let error = write(&blocker.join("sub"), &all(&layout(), Status::Forbidden), false).unwrap_err();
+        let error = write(
+            &blocker.join("sub"),
+            &all(&layout(), Status::Forbidden),
+            false,
+        )
+        .unwrap_err();
         assert!(matches!(error, WriteError::Io(..)));
     }
 }

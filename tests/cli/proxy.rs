@@ -5,7 +5,11 @@ use crate::common::{SITE_PAGE, Setup, Site, Upstream, get, request, send};
 
 async fn through() -> (Site, Upstream) {
     let upstream = Upstream::start().await;
-    let site = Site::start(Setup { upstream: Some(upstream.addr), ..Setup::default() }).await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        ..Setup::default()
+    })
+    .await;
     (site, upstream)
 }
 
@@ -21,7 +25,10 @@ async fn the_site_answers_as_it_does_without_gluepit() {
     let error = get(site.addr, "/error").await;
     assert_eq!((error.status, error.text()), (500, "bad".to_owned()));
     let redirect = get(site.addr, "/redirect").await;
-    assert_eq!((redirect.status, redirect.header("location")), (302, Some("/elsewhere")));
+    assert_eq!(
+        (redirect.status, redirect.header("location")),
+        (302, Some("/elsewhere"))
+    );
     let cookies = get(site.addr, "/cookies").await;
     assert_eq!(cookies.status, 201);
     assert_eq!(cookies.all("set-cookie"), ["a=1; Path=/", "b=2; Path=/"]);
@@ -34,40 +41,83 @@ async fn the_site_answers_as_it_does_without_gluepit() {
 async fn bodies_headers_and_the_host_reach_the_site() {
     let (site, upstream) = through().await;
     let body = "x".repeat(70_000);
-    let raw = format!("POST /post?a=1&b=%20 HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\nContent-Length: {}\r\nCookie: s=1\r\nX-Token: t\r\n\r\n{body}", body.len());
+    let raw = format!(
+        "POST /post?a=1&b=%20 HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\nContent-Length: {}\r\nCookie: s=1\r\nX-Token: t\r\n\r\n{body}",
+        body.len()
+    );
     let reply = send(site.addr, raw.as_bytes()).await;
     assert_eq!(reply.text(), "got 70000 bytes");
     let echo = get(site.addr, "/echo").await.text().to_ascii_lowercase();
     assert!(echo.contains("host: example.test"));
-    let seen = upstream.seen.lock().unwrap();
-    let head = seen[0].head.to_ascii_lowercase();
+    let (head, received) = {
+        let seen = upstream.seen.lock().unwrap();
+        (seen[0].head.to_ascii_lowercase(), seen[0].body.len())
+    };
     assert!(head.starts_with("post /post?a=1&b=%20 http/1.1"));
-    assert!(head.contains("host: shop.example") && head.contains("cookie: s=1") && head.contains("x-token: t"));
-    assert_eq!(seen[0].body.len(), 70_000);
-    drop(seen);
+    assert!(
+        head.contains("host: shop.example")
+            && head.contains("cookie: s=1")
+            && head.contains("x-token: t")
+    );
+    assert_eq!(received, 70_000);
     site.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_forwarded_for_the_site_sees_is_the_real_peer_and_cannot_be_forged() {
     let (site, _) = through().await;
-    let echo = request(site.addr, "GET", "/echo", &[("X-Forwarded-For", "6.6.6.6")]).await.text().to_ascii_lowercase();
+    let echo = request(site.addr, "GET", "/echo", &[("X-Forwarded-For", "6.6.6.6")])
+        .await
+        .text()
+        .to_ascii_lowercase();
     assert!(echo.contains("x-forwarded-for: 127.0.0.1\r\n"), "{echo}");
     assert!(!echo.contains("6.6.6.6"));
     site.stop().await;
 
     let upstream = Upstream::start().await;
-    let site = Site::start(Setup { upstream: Some(upstream.addr), trusted: vec!["127.0.0.1"], ..Setup::default() }).await;
-    let echo = request(site.addr, "GET", "/echo", &[("X-Forwarded-For", "203.0.113.5")]).await.text().to_ascii_lowercase();
-    assert!(echo.contains("x-forwarded-for: 203.0.113.5, 127.0.0.1\r\n"), "{echo}");
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        trusted: vec!["127.0.0.1"],
+        ..Setup::default()
+    })
+    .await;
+    let echo = request(
+        site.addr,
+        "GET",
+        "/echo",
+        &[("X-Forwarded-For", "203.0.113.5")],
+    )
+    .await
+    .text()
+    .to_ascii_lowercase();
+    assert!(
+        echo.contains("x-forwarded-for: 203.0.113.5, 127.0.0.1\r\n"),
+        "{echo}"
+    );
     site.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hop_by_hop_headers_do_not_cross() {
     let (site, _) = through().await;
-    let echo = request(site.addr, "GET", "/echo", &[("Keep-Alive", "timeout=5"), ("TE", "trailers"), ("X-Hop", "1"), ("Connection", "close, X-Hop")]).await.text().to_ascii_lowercase();
-    assert!(!echo.contains("x-hop") && !echo.contains("keep-alive") && !echo.contains("te: trailers"), "{echo}");
+    let echo = request(
+        site.addr,
+        "GET",
+        "/echo",
+        &[
+            ("Keep-Alive", "timeout=5"),
+            ("TE", "trailers"),
+            ("X-Hop", "1"),
+            ("Connection", "close, X-Hop"),
+        ],
+    )
+    .await
+    .text()
+    .to_ascii_lowercase();
+    assert!(
+        !echo.contains("x-hop") && !echo.contains("keep-alive") && !echo.contains("te: trailers"),
+        "{echo}"
+    );
     let chunked = get(site.addr, "/chunked").await;
     assert_eq!(chunked.text(), "hello world");
     assert!(chunked.header("keep-alive").is_none());
@@ -80,7 +130,10 @@ async fn a_large_answer_is_passed_on_whole() {
     let big = get(site.addr, "/big").await;
     assert_eq!((big.status, big.body.len()), (200, 5 * 1024 * 1024));
     let head = request(site.addr, "HEAD", "/", &[]).await;
-    assert_eq!((head.status, head.header("content-type")), (200, Some("text/html")));
+    assert_eq!(
+        (head.status, head.header("content-type")),
+        (200, Some("text/html"))
+    );
     site.stop().await;
 }
 
@@ -90,7 +143,11 @@ async fn a_site_that_is_down_gives_a_bad_gateway_and_the_bait_still_works() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap()
     };
-    let site = Site::start(Setup { upstream: Some(closed), ..Setup::default() }).await;
+    let site = Site::start(Setup {
+        upstream: Some(closed),
+        ..Setup::default()
+    })
+    .await;
     assert_eq!(get(site.addr, "/").await.status, 502);
     assert_eq!(get(site.addr, "/backup-archive/").await.status, 403);
     assert_eq!(get(site.addr, &site.note()).await.status, 200);
@@ -100,10 +157,17 @@ async fn a_site_that_is_down_gives_a_bad_gateway_and_the_bait_still_works() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bait_folder_is_never_sent_to_the_site_whatever_the_spelling() {
     let (site, upstream) = through().await;
-    for path in ["/backup-archive/", "/backup-archive", "/%62ackup-archive/x", "//backup-archive/", "/a/../backup-archive/", "/backup-archive/?x=1"] {
+    for path in [
+        "/backup-archive/",
+        "/backup-archive",
+        "/%62ackup-archive/x",
+        "//backup-archive/",
+        "/a/../backup-archive/",
+        "/backup-archive/?x=1",
+    ] {
         assert_eq!(get(site.addr, path).await.status, 403, "{path}");
     }
-    assert!(upstream.paths().is_empty());
+    assert_eq!(upstream.paths(), Vec::<String>::new());
     site.stop().await;
 }
 
@@ -111,7 +175,12 @@ async fn the_bait_folder_is_never_sent_to_the_site_whatever_the_spelling() {
 async fn a_websocket_style_upgrade_passes_through() {
     let (site, _) = through().await;
     let mut stream = TcpStream::connect(site.addr).await.unwrap();
-    stream.write_all(b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").await.unwrap();
+    stream
+        .write_all(
+            b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        )
+        .await
+        .unwrap();
     let mut buffer = vec![0u8; 4096];
     let mut head = Vec::new();
     while !head.windows(4).any(|window| window == b"\r\n\r\n") {
