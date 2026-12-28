@@ -27,7 +27,7 @@ cp "$L/files/robots.txt" "$L/site/robots.txt"
 sed 's/access_log off;/access_log \/tmp\/lab\/a.log sp;/' "$L/files/nginx.conf" >"$L/nginx-lab.conf"
 sed 's/8099/8098/' "$L/nginx-lab.conf" >"$L/nginx-cf.conf"
 cat >"$L/evil/img.html" <<EOT
-<html><body><img src="http://shop.test:8082/backup-archive/"><img src="http://shop.test:8082$note"></body></html>
+<html><body><img src="http://shop.localhost:8082/backup-archive/"><img src="http://shop.localhost:8082$note"></body></html>
 EOT
 cat >"$L/csp/index.html" <<EOT
 <!DOCTYPE html><html><head><title>before</title></head><body>$(cat "$L/files/bait.html")<script src="/vis.js"></script></body></html>
@@ -40,7 +40,7 @@ error_log $L/nginx-error.log;
 events { worker_connections 4096; }
 http {
   access_log $L/access.log combined;
-  log_format sp '\$remote_addr "\$request" \$status "\$http_sec_purpose" "\$http_user_agent"';
+  log_format sp '\$remote_addr "\$request" \$status "\$http_sec_purpose" "\$http_user_agent" "\$http_sec_fetch_site"';
   client_body_temp_path $L/nt/b; proxy_temp_path $L/nt/p; fastcgi_temp_path $L/nt/f; uwsgi_temp_path $L/nt/u; scgi_temp_path $L/nt/s;
   server { listen 127.0.0.1:8081; root $L/site; location = /login { return 200 "ok\n"; } }
   server { listen 127.0.0.1:8082; root $L/site; include $L/nginx-lab.conf; }
@@ -60,10 +60,11 @@ echo
 echo "== drop-in files: nginx sends only the bait folder to gluepit =="
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1 --verbose 2>"$L/a.err" &
 sleep 1
-chrome() { chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --mute-audio --host-resolver-rules="MAP shop.test 127.0.0.1, MAP evil.test 127.0.0.1" --user-data-dir="$L/chrome" --virtual-time-budget=6000 --dump-dom "$1" 2>/dev/null; }
-chrome http://evil.test:9000/img.html >/dev/null
+chrome() { chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --mute-audio --host-resolver-rules="MAP shop.localhost 127.0.0.1, MAP evil.localhost 127.0.0.1" --user-data-dir="$L/chrome" --virtual-time-budget=6000 --dump-dom "$1" 2>/dev/null; }
+chrome http://evil.localhost:9000/img.html >/dev/null
 sleep 2
-ok "the page of another site really made the browser ask for the bait" '[ "$(grep -c backup-archive "$L/a.log")" -ge 1 ]'
+echo "info  the browser asked nginx for: $(grep backup-archive "$L/a.log" | awk -F'"' '{print $2 " Sec-Fetch-Site=" $8}' | tr '\n' ';')"
+ok "the page of another site really made the browser ask for the bait, with Sec-Fetch-Site cross-site or same-site" 'grep backup-archive "$L/a.log" | awk -F"\"" "{print \$8}" | grep -qE "cross-site|same-site"'
 ok "a page of another site that loads the bait and the note catches nobody and counts no step" '[ "$(count ": caught " "$L/a.err")" = 0 ] && [ "$(count "asked for the bait" "$L/a.err")" = 0 ]'
 chrome http://127.0.0.1:8082/ >"$L/dom.html"
 ok "a real browser engine renders the site" 'grep -q "the real site" "$L/dom.html"'
@@ -173,7 +174,7 @@ median=$(printf '%s\n' "${connsamples[@]}" | sort -n | awk '{a[NR]=$1} END{print
 echo "info  connections to the trap port at the samples: most $maxconns (it counts the ones being refused too), median $median"
 ok "the trap holds 64 connections at the most (median of the samples: $median)" '[ "$median" -le 64 ]'
 echo "info  log of gluepit after all of it: $(stat -c %s "$L/b.err") bytes, $(wc -l <"$L/b.err") lines"
-ok "gluepit logged one alert per agent address and nothing per request" '[ "$(count ": caught " "$L/b.err")" = 250 ] && [ "$(wc -l <"$L/b.err")" -lt 270 ]'
+ok "gluepit logged at most 120 alerts a minute, nothing per request, and said how many it held back" '[ "$(count ": caught " "$L/b.err")" -le 125 ] && [ "$(count "were not written to the log" "$L/b.err")" -ge 1 ] && [ "$(wc -l <"$L/b.err")" -lt 150 ]'
 ok "nginx logged none of the trapped requests (access_log off in the file)" '[ "$(stat -c %s "$L/a.log")" = "$log_before" ]'
 stop_all
 

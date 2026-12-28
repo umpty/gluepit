@@ -201,7 +201,7 @@ In front of a site, name the CDN as well as the server in front of gluepit: `--t
 
 When the open file limit is lower than the connections asked for, gluepit says so and takes fewer.
 
-Exit codes: 0 success, nothing wrong or nobody caught; 1 failure, or for `check` something wrong, or for `watch` somebody caught; 2 wrong usage; 3 `check` or `watch` could not finish; 130 and 143 stopped by Ctrl-C or a termination signal.
+Exit codes: 0 success, nothing wrong or nobody caught; 1 failure, or for `check` something wrong, or for `watch` somebody caught; 2 wrong usage; 3 `check` or `watch` could not finish; 129, 130 and 143 stopped because the terminal closed, by Ctrl-C or by a termination signal, with a line that says so.
 
 ## Not in it
 

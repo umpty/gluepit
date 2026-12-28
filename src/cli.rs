@@ -44,6 +44,7 @@ Exit codes:
   1    failure; for check: something is wrong; for watch: somebody was caught
   2    wrong usage
   3    check or watch could not finish
+  129  stopped because the terminal closed
   130  stopped by Ctrl-C
   143  stopped by a termination signal";
 
@@ -540,6 +541,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         let mut server = server;
         let (code, finished) = tokio::select! {
             code = signals.wait() => {
+                _ = writeln!(err, "gluepit: stopping on signal {}", code - 128);
                 _ = sender.send(());
                 (code, (&mut server).await)
             }
@@ -560,6 +562,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
 }
 
 #[cfg(unix)]
@@ -569,6 +572,7 @@ impl Signals {
         Ok(Self {
             interrupt: signal(SignalKind::interrupt())?,
             terminate: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
         })
     }
 
@@ -576,6 +580,7 @@ impl Signals {
         tokio::select! {
             _ = self.interrupt.recv() => 130,
             _ = self.terminate.recv() => 143,
+            _ = self.hangup.recv() => 129,
         }
     }
 }

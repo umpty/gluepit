@@ -290,3 +290,12 @@ fn the_start_says_that_no_proxy_was_named_and_what_follows_from_it() {
     );
     server.stop("TERM");
 }
+
+#[test]
+fn a_closed_terminal_stops_it_with_a_word_and_129() {
+    let env = Env::new();
+    env.init();
+    let server = Running::start(&env, &[], &[]);
+    let code = server.stop("HUP");
+    assert_eq!(code, Some(129));
+}

@@ -317,6 +317,16 @@ impl Notifier {
     }
 
     pub fn finish(&self, wait: Duration) {
+        let held = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .2;
+        if held > 0 {
+            self.note(&format!(
+                "{held} alerts were not written to the log in the last minute"
+            ));
+        }
         if let Some(webhook) = &self.webhook {
             let unsent = webhook.finish(wait);
             if unsent > 0 {
@@ -540,6 +550,14 @@ mod tests {
             notifier.caught(&alert(Source::Connection, None));
         }
         assert_eq!(buffer.text().matches("caught 203.0.113.7").count(), 120);
+        notifier.finish(Duration::from_secs(1));
+        assert!(
+            buffer
+                .text()
+                .contains("30 alerts were not written to the log"),
+            "{}",
+            buffer.text()
+        );
     }
 
     #[test]
