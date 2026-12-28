@@ -546,6 +546,10 @@ struct Signals;
 
 #[cfg(not(unix))]
 impl Signals {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same call as on unix, where the signals can fail to install"
+    )]
     fn install() -> io::Result<Self> {
         Ok(Self)
     }

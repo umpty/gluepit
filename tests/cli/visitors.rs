@@ -312,7 +312,7 @@ async fn the_bait_leaks_nothing_of_the_site_and_does_not_depend_on_the_request()
     assert_eq!(one.body, two.body);
     assert_eq!(one.body, three.body);
     let text = one.text();
-    for secret in [
+    for leak in [
         "secret.sql",
         "SECRET",
         "abc",
@@ -321,7 +321,7 @@ async fn the_bait_leaks_nothing_of_the_site_and_does_not_depend_on_the_request()
         "example.test",
         "127.0.0.1",
     ] {
-        assert!(!text.contains(secret), "{secret}");
+        assert!(!text.contains(leak), "{leak}");
     }
     let mentioned: Vec<&str> = text
         .split_whitespace()

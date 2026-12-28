@@ -397,12 +397,14 @@ fn completions_and_the_manual_page_are_made() {
     assert_eq!(code(&env.run(&["completions", "nope"])), 2);
 }
 
+#[cfg(unix)]
 struct Running {
     child: Child,
     lines: Receiver<String>,
     address: String,
 }
 
+#[cfg(unix)]
 impl Running {
     fn start(env: &Env, args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut command = env.command(&[&["serve", "--listen", "127.0.0.1:0"][..], args].concat());
@@ -481,6 +483,7 @@ impl Running {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn serve_runs_alerts_once_and_stops_on_a_termination_signal() {
     let env = Env::new();
@@ -500,6 +503,7 @@ fn serve_runs_alerts_once_and_stops_on_a_termination_signal() {
     assert_eq!(server.stop("TERM"), Some(143));
 }
 
+#[cfg(unix)]
 #[test]
 fn serve_stops_on_an_interrupt_with_130() {
     let env = Env::new();
@@ -508,6 +512,7 @@ fn serve_stops_on_an_interrupt_with_130() {
     assert_eq!(server.stop("INT"), Some(130));
 }
 
+#[cfg(unix)]
 #[test]
 fn serve_in_front_of_a_site_forwards_everything_else() {
     let env = Env::new();
@@ -576,6 +581,7 @@ fn hook_server() -> (String, Receiver<String>) {
     (url, received)
 }
 
+#[cfg(unix)]
 fn catch_one(env: &Env, server: &Running) {
     server.get("/backup-archive/");
     let note = env.note();
@@ -584,6 +590,7 @@ fn catch_one(env: &Env, server: &Running) {
     }
 }
 
+#[cfg(unix)]
 fn check_webhook(request: &str, server: &Running, received: &Receiver<String>) {
     assert!(
         request.starts_with("POST /hook/secret-path-token HTTP/1.1"),
@@ -607,6 +614,7 @@ fn check_webhook(request: &str, server: &Running, received: &Receiver<String>) {
     assert!(!line.contains("secret-path-token"));
 }
 
+#[cfg(unix)]
 #[test]
 fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
     let env = Env::new();
@@ -621,6 +629,7 @@ fn serve_sends_one_webhook_per_client_and_never_the_address_of_the_hook() {
     server.stop("TERM");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_webhook_address_can_come_from_a_file_that_only_the_owner_reads() {
     let env = Env::new();
