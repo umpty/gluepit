@@ -331,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn a_note_with_another_token_is_not_the_note() {
+        let log = [
+            log_line("198.51.100.9", "/backup-archive/", 403),
+            log_line("198.51.100.9", "/backup-archive/0123456789ab/x/", 200),
+        ]
+        .concat();
+        assert_eq!(run(&log, false).0.caught, Vec::<IpAddr>::new());
+    }
+
+    #[test]
     fn a_line_of_millions_of_bytes_is_skipped_without_being_kept() {
         let huge = "0".repeat(3_000_000);
         let log = format!("{huge}\n{}", log_line("198.51.100.8", "/", 200));

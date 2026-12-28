@@ -114,43 +114,20 @@ impl Report {
                 "address: the address of the connection. Behind a CDN or a proxy every visitor has the address of that proxy: name it with --trusted-proxy. Until then no limit per address is used for a private or local peer"
             );
         }
-        match (self.robots, self.let_in.is_empty()) {
-            (Some(true), _) => {
-                _ = writeln!(
-                    out,
-                    "robots.txt: every crawler named in the file and the common ones are held off the bait"
-                )
-            }
-            (Some(false), _) => {
-                _ = writeln!(
-                    out,
-                    "robots.txt: DOES NOT hold off: {}",
-                    self.let_in.join(", ")
-                )
-            }
-            (None, _) => _ = writeln!(out, "robots.txt: not checked, pass --robots FILE"),
-        }
-        match self.link {
+        let robots_line = match self.robots {
+            Some(true) => "robots.txt: every crawler named in the file and the common ones are held off the bait".to_owned(),
+            Some(false) => format!("robots.txt: DOES NOT hold off: {}", self.let_in.join(", ")),
+            None => "robots.txt: not checked, pass --robots FILE".to_owned(),
+        };
+        let page_line = match self.link {
             Some(Link::Hidden) => {
-                _ = writeln!(
-                    out,
-                    "page: the link is there and has the hidden attribute. Your own style sheet is not looked at, and a text browser shows it anyway"
-                )
+                "page: the link is there and has the hidden attribute. Your own style sheet is not looked at, and a text browser shows it anyway"
             }
-            Some(Link::Visible) => {
-                _ = writeln!(
-                    out,
-                    "page: the link is there but VISIBLE: add the hidden attribute"
-                )
-            }
-            Some(Link::Missing) => {
-                _ = writeln!(
-                    out,
-                    "page: the hidden link is NOT in the page, or only in a comment"
-                )
-            }
-            None => _ = writeln!(out, "page: not checked, pass --page FILE"),
-        }
+            Some(Link::Visible) => "page: the link is there but VISIBLE: add the hidden attribute",
+            Some(Link::Missing) => "page: the hidden link is NOT in the page, or only in a comment",
+            None => "page: not checked, pass --page FILE",
+        };
+        _ = writeln!(out, "{robots_line}\n{page_line}");
         _ = writeln!(
             out,
             "\nto look at the live set-up, run these two lines against your site:\n  curl -s -o /dev/null -w '%{{http_code}}\\n' https://YOUR-SITE{}    (expect {})\n  curl -s https://YOUR-SITE/robots.txt | grep -F {}    (expect the Disallow line)",

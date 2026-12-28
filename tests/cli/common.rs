@@ -221,7 +221,6 @@ impl Site {
             response_time: setup.response_time,
             body_window: setup.body_window,
             body_min_rate: setup.body_min_rate,
-            ..Settings::default()
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -337,18 +336,7 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
             }
         };
         let head = String::from_utf8_lossy(&buffer[..split]).into_owned();
-        let first_path = head.lines().next().unwrap().split(' ').nth(1).unwrap();
-        if first_path == "/early" {
-            _ = stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nearly",
-                )
-                .await;
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            return;
-        }
-        if first_path == "/hang" {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+        if answers_early_or_never(&mut stream, &head).await {
             return;
         }
         let length: usize = head
@@ -433,4 +421,21 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
             return;
         }
     }
+}
+
+async fn answers_early_or_never(stream: &mut TcpStream, head: &str) -> bool {
+    let path = head.lines().next().unwrap().split(' ').nth(1).unwrap();
+    match path {
+        "/early" => {
+            _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nearly",
+                )
+                .await;
+        }
+        "/hang" => {}
+        _ => return false,
+    }
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    true
 }

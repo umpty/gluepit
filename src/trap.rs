@@ -203,6 +203,15 @@ pub(crate) mod tests {
         }
     }
 
+    fn uncounted(target: &str) -> Ask<'_> {
+        Ask {
+            who: who(22),
+            method: "GET",
+            target,
+            uncounted: true,
+        }
+    }
+
     fn kind(decision: &Decision) -> &'static str {
         match decision {
             Decision::Pass => "pass",
@@ -439,14 +448,6 @@ pub(crate) mod tests {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
         let own = trap.note_for(who(22).address);
-        fn uncounted(target: &str) -> Ask<'_> {
-            Ask {
-                who: who(22),
-                method: "GET",
-                target,
-                uncounted: true,
-            }
-        }
         assert_eq!(
             kind(&trap.decide(&uncounted("/backup-archive/"), now)),
             "refuse"
