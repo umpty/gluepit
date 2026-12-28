@@ -125,21 +125,22 @@ A caught client is held to a limit on everything it can use up, and then gets a 
 
 Only a client that took the bait gets into the trap. gluepit holds at most 50,000 clients, an IPv6 network counts as one client, and it holds nothing on disk.
 
-Measured in a Debian container with 3 processors, 2 GB, nginx in front, 100 agents with two connections each, 150 more later, default limits:
+Measured in a Debian container with 3 processors and 2 GB, nginx in front, with the default limits. 100 agents with two connections each, then 150 more, for three minutes; and a second run of 12 minutes with 100 agents:
 
 | | |
 |---|---|
-| Memory of gluepit | 3.7 MiB idle, 5.8 MiB with 64 connections held, 8.8 MiB after 250 clients, then flat |
-| Open files | 10 idle, 74 with 64 connections held, 10 again afterwards |
-| Written to disk | its log lines only: one for each client |
-| Sent | 130 KB a second at the 64 connections, 2 MiB at most to one client |
+| Memory of gluepit | 3.7 MiB idle. 6.7 to 9.3 MiB with 64 connections held and 250 clients seen. In the 12 minutes: 6.2 MiB after 30 seconds, 8.1 MiB after 10 minutes, 7.8 MiB after 12 |
+| Open files | 10 idle, 74 with 64 connections held, 10 again afterwards. Besides the sockets only the log |
+| Written to disk | its log lines only: 24 KiB for 100 clients |
+| Sent | 110 KB a second with the 64 connections full, 2 MiB at most to one client |
 | Trap connections | never more than 64 |
+| The web server | nginx logged none of the trapped requests, with the `access_log off` of `nginx.conf` |
 
-The per client limits were measured too: with `--max-bytes 1MiB` an agent received 1,048,290 bytes, with `--max-requests 50` exactly 50 pages, with `--max-time 10s` it was let go after 10 seconds.
+The limits for one client were measured too: with `--max-bytes 1MiB` an agent received 1,047,927 bytes, with `--max-requests 50` exactly 50 pages, with `--max-time 10s` it was let go after 10 seconds.
 
-The worst case in bandwidth is 11 GB a day, and needs more than 5,000 different caught addresses.
+The worst case in bandwidth is about 10 GB a day, and it takes some 5,000 different caught addresses a day to get there.
 
-A flood of 12,000 unfinished requests in 12 seconds from one address was held to 128 connections, while 60 visitors and 60 sign-ins from another address all succeeded, the slowest in 0.7 ms.
+A flood of 12,000 unfinished requests in 12 seconds from one address was held to 128 connections, while 60 visitors and 60 sign-ins from another address all succeeded, the slowest in 7 ms.
 
 ## The alert
 

@@ -61,14 +61,14 @@ Measured in a Debian container with 3 processors and 2 GB on an Apple M-series M
 
 | Budget | Target | Measured |
 |---|---|---|
-| Memory with 64 trap connections held | under 20 MiB | see the README, soak in `lab/soak.sh` |
-| Trap connections in all | at most 64 | 64 at most, counted every 20 s during the run |
-| Bytes to one client | at most 2 MiB, 1 MiB when set so | 1,048,290 bytes against a limit of 1 MiB |
+| Memory with 64 trap connections held | under 20 MiB | 9.3 MiB at most in the lab, 8.1 MiB after 10 minutes in the soak |
+| Trap connections in all | at most 64 | 64 at most, counted at every sample of the run |
+| Bytes to one client | at most 2 MiB, 1 MiB when set so | 1,047,927 bytes against a limit of 1 MiB |
 | Requests to one client | exactly the limit | 50 of 50 |
 | Time for one client | the limit and one page | 10 s against 10 s |
 | Written to disk | log lines only | 0 B in the 165 s run, 24 KiB for 100 alerts in the soak |
-| Visitors during 1,000 unfinished requests a second from one address | all served | 120 of 120 served, slowest 0.7 ms |
-| Start | under 50 ms | see the README |
+| Visitors during 1,000 unfinished requests a second from one address | all served | 120 of 120 served, slowest 7 ms |
+| Start | under 50 ms | `--version`, 200 runs on a busy Mac: median 8 ms, 99th percentile 37 ms |
 
 ## Entry points
 
