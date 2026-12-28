@@ -148,7 +148,7 @@ pub fn watch(
                     summary.caught.push(line.address);
                 }
             }
-            Route::Other | Route::Note { .. } => {}
+            Route::Other | Route::TooLong | Route::Note { .. } => {}
         }
     }
     summary.stopped = clients.baited_only();

@@ -13,6 +13,7 @@ pub enum BaitError {
 pub enum Route {
     Bait,
     Note { path: String },
+    TooLong,
     Other,
 }
 
@@ -50,6 +51,15 @@ impl Layout {
     }
 
     pub fn classify(&self, target: &str) -> Route {
+        if target.len() > MAX_PATH {
+            return if target.starts_with(&self.note) {
+                Route::TooLong
+            } else if target.starts_with(&self.bait) {
+                Route::Bait
+            } else {
+                Route::Other
+            };
+        }
         let Some(path) = normalize(target) else {
             return Route::Other;
         };
@@ -183,9 +193,12 @@ mod tests {
     }
 
     #[test]
-    fn long_paths_are_not_routed() {
-        let long = format!("/backup-archive/{}", "a/".repeat(2000));
-        assert_eq!(layout().classify(&long), Route::Other);
+    fn long_paths_below_the_bait_stay_in_the_bait() {
+        let layout = layout();
+        let long = |start: &str| format!("{start}{}", "a/".repeat(2000));
+        assert_eq!(layout.classify(&long("/backup-archive/")), Route::Bait);
+        assert_eq!(layout.classify(&long(layout.note())), Route::TooLong);
+        assert_eq!(layout.classify(&long("/other/")), Route::Other);
     }
 
     #[test]

@@ -84,6 +84,7 @@ impl Trap {
         let reading = matches!(ask.method, "GET" | "HEAD");
         match self.layout.classify(ask.target) {
             Route::Other => Decision::Pass,
+            Route::TooLong => Decision::NotFound,
             Route::Bait => {
                 if reading
                     && !ask.prefetch

@@ -182,6 +182,7 @@ pub async fn run(
     let (stop, stopped) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let mut shutdown = std::pin::pin!(shutdown);
+    let mut last_complaint: Option<Instant> = None;
     loop {
         while tasks.try_join_next().is_some() {}
         let (stream, peer) = tokio::select! {
@@ -189,8 +190,10 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(error) => {
-                    if let Some(log) = &state.log {
+                    let quiet = last_complaint.is_some_and(|at: Instant| at.elapsed() < Duration::from_secs(10));
+                    if let (Some(log), false) = (&state.log, quiet) {
                         log.line(&format!("accept failed: {error}"));
+                        last_complaint = Some(Instant::now());
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
@@ -490,4 +493,60 @@ async fn forward(
         .map_err(|error| -> BoxError { Box::new(error) })
         .boxed();
     Response::from_parts(parts, body)
+}
+
+pub fn connection_room(wanted: usize, limits: &str) -> (usize, Option<u64>) {
+    let soft = limits.lines().find_map(|line| {
+        let rest = line.strip_prefix("Max open files")?;
+        rest.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    match soft {
+        Some(soft) if soft < wanted as u64 + 64 => (
+            usize::try_from(soft.saturating_sub(64))
+                .unwrap_or(0)
+                .max(16),
+            Some(soft),
+        ),
+        _ => (wanted, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_connection_limit_stays_below_the_open_file_limit() {
+        let limits =
+            "Max cpu time   unlimited unlimited seconds\nMax open files   1024   524288   files\n";
+        assert_eq!(connection_room(4096, limits), (960, Some(1024)));
+        let roomy = "Max open files   1048576   1048576   files\n";
+        assert_eq!(connection_room(4096, roomy), (4096, None));
+        assert_eq!(connection_room(4096, "nothing here"), (4096, None));
+        let tiny = "Max open files   20   20   files\n";
+        assert_eq!(connection_room(4096, tiny), (16, Some(20)));
+    }
+
+    #[test]
+    fn upstreams_are_host_and_port_only() {
+        for good in [
+            "127.0.0.1:3000",
+            "localhost:8080",
+            "[::1]:3000",
+            "site.internal:80",
+        ] {
+            assert!(parse_upstream(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "127.0.0.1",
+            "http://127.0.0.1:3000",
+            "127.0.0.1:3000/x",
+            "user@host:80",
+            ":80",
+            "a b:80",
+        ] {
+            assert!(parse_upstream(bad).is_err(), "{bad}");
+        }
+    }
 }

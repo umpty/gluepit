@@ -458,6 +458,16 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         Arc::clone(&notifier),
         serve.verbose,
     ));
+    let (connections, file_limit) = std::fs::read_to_string("/proc/self/limits")
+        .map_or((serve.max_connections, None), |limits| {
+            server::connection_room(serve.max_connections, &limits)
+        });
+    if let (Some(soft), false) = (file_limit, serve.quiet) {
+        _ = writeln!(
+            err,
+            "gluepit: the open file limit is {soft}: at most {connections} connections at once"
+        );
+    }
     let settings = Settings {
         upstream: upstream.clone(),
         proxies: Proxies {
@@ -465,7 +475,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
             header: serve.client_header.clone(),
         },
         drip: serve.drip,
-        connections: serve.max_connections,
+        connections,
         connections_per_address: serve.max_connections_per_address,
         ..Settings::default()
     };

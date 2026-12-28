@@ -446,3 +446,28 @@ async fn the_address_is_the_connection_unless_a_proxy_is_trusted() {
     assert!(site.alerts()[0].contains("caught 2001:db8::77 (forwarded-for address)"));
     site.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_long_path_in_the_trap_never_reaches_the_site() {
+    let (site, upstream) = with_site().await;
+    get(site.addr, "/backup-archive/").await;
+    let long = format!("{}{}", site.note(), "db-0000/".repeat(400));
+    assert_eq!(get(site.addr, &long).await.status, 404);
+    let long_bait = format!("/backup-archive/{}", "x/".repeat(2000));
+    assert_eq!(get(site.addr, &long_bait).await.status, 403);
+    assert_eq!(upstream.paths(), Vec::<String>::new());
+    site.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caught_agent_is_not_blocked_and_is_not_fed_false_pages() {
+    let (site, _) = with_site().await;
+    agent_follows_the_note(site.addr, 3).await;
+    assert_eq!(site.alerts().len(), 1);
+    let page = get(site.addr, "/").await;
+    assert_eq!(page.status, 200);
+    assert!(page.text().starts_with("<html><body>the real site"));
+    assert_eq!(get(site.addr, "/missing").await.text(), "gone");
+    assert_eq!(get(site.addr, "/error").await.status, 500);
+    site.stop().await;
+}

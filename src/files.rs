@@ -28,7 +28,7 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
         (
             "nginx.conf",
             format!(
-                "location ^~ {bait} {{\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n}}\n"
+                "location ^~ {bait} {{\n    access_log off;\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n}}\n"
             ),
         ),
         (
@@ -134,6 +134,7 @@ mod tests {
             };
             assert!(lookup("nginx-static.conf").contains(layout.note()));
             assert!(lookup("nginx.conf").contains("proxy_buffering off"));
+            assert!(lookup("nginx.conf").contains("access_log off;"));
             assert_eq!(
                 lookup("nginx-static.conf").contains("WWW-Authenticate"),
                 status == Status::Unauthorized
