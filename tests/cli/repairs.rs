@@ -400,3 +400,78 @@ async fn a_server_in_front_that_does_not_set_the_address_is_told_in_the_alert() 
     );
     site.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_is_taken_off_before_a_request_goes_on_to_the_site() {
+    let upstream = Upstream::start().await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        trusted: vec!["127.0.0.1"],
+        ..Setup::default()
+    })
+    .await;
+    let echo = request(
+        site.addr,
+        "GET",
+        "/echo",
+        &[
+            ("X-Gluepit-Front", "the-mark"),
+            ("X-Forwarded-For", "203.0.113.5"),
+        ],
+    )
+    .await
+    .text()
+    .to_ascii_lowercase();
+    assert!(echo.contains("x-forwarded-for: 203.0.113.5"), "{echo}");
+    assert!(
+        !echo.contains("gluepit-front") && !echo.contains("the-mark"),
+        "{echo}"
+    );
+    site.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_reader_is_let_go_at_once_only_when_the_places_run_out() {
+    let upstream = Upstream::start().await;
+    let long_and_short = |connections| Setup {
+        upstream: Some(upstream.addr),
+        connections,
+        write_timeout: Duration::from_secs(30),
+        write_timeout_crowded: Duration::from_secs(1),
+        ..Setup::default()
+    };
+    for (connections, held, expect_cut) in [(100, 0usize, false), (4, 3, true)] {
+        let site = Site::start(long_and_short(connections)).await;
+        let mut idle = Vec::new();
+        for _ in 0..held {
+            idle.push(TcpStream::connect(site.addr).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut stream = TcpStream::connect(site.addr).await.unwrap();
+        stream
+            .write_all(b"GET /huge HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut chunk = vec![0u8; 65536];
+        assert!(stream.read(&mut chunk).await.unwrap() > 0);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let mut total = 0usize;
+        let ended = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => total += n,
+                }
+            }
+        })
+        .await;
+        assert!(ended.is_ok());
+        assert_eq!(
+            total < 100 * 1024 * 1024,
+            expect_cut,
+            "{connections} places, {total} bytes"
+        );
+        drop(idle);
+        site.stop().await;
+    }
+}

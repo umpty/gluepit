@@ -63,7 +63,7 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
         (
             "nginx-front.conf",
             format!(
-                "location / {{\n    proxy_pass http://127.0.0.1:{FRONT_PORT};\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-Gluepit-Front {mark};\n{}}}\n",
+                "location / {{\n    proxy_pass http://127.0.0.1:{FRONT_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_read_timeout 1h;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection \"upgrade\";\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-Gluepit-Front {mark};\n{}}}\n",
                 nginx_clears()
             ),
         ),
@@ -237,6 +237,11 @@ mod tests {
                 );
             }
         }
+        let front = file("nginx-front.conf");
+        assert!(front.contains("proxy_set_header Upgrade $http_upgrade;"));
+        assert!(front.contains("proxy_set_header Connection \"upgrade\";"));
+        assert!(front.contains("proxy_buffering off;"));
+        assert!(front.contains("proxy_read_timeout 1h;"));
         assert!(file("nginx-front.conf").contains("location / {"));
         assert!(file("nginx-front.conf").contains("proxy_pass http://127.0.0.1:8080;"));
         assert!(file("caddy-front.conf").contains("reverse_proxy 127.0.0.1:8080"));

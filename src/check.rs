@@ -611,6 +611,12 @@ mod tests {
     }
 
     #[test]
+    fn a_visible_link_before_a_hidden_one_is_still_visible() {
+        let both = "<a href=\"/backup-archive/\">y</a><a href=\"/backup-archive/\" hidden>x</a>";
+        assert_eq!(link_state(both, "/backup-archive/"), Link::Visible);
+    }
+
+    #[test]
     fn every_crawler_named_in_the_file_is_tried() {
         let robots = "User-agent: *\nDisallow: /backup-archive/\n\nUser-agent: Twitterbot\nDisallow:\n\nUser-agent: AhrefsBot\nAllow: /\n";
         let report = check(inputs(Some(robots), None));

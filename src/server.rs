@@ -49,6 +49,7 @@ pub struct Settings {
     pub body_window: Duration,
     pub body_min_rate: u64,
     pub write_timeout: Duration,
+    pub write_timeout_crowded: Duration,
 }
 
 impl Default for Settings {
@@ -64,7 +65,8 @@ impl Default for Settings {
             connections_per_address: 128,
             body_window: Duration::from_secs(30),
             body_min_rate: 512,
-            write_timeout: Duration::from_secs(60),
+            write_timeout: Duration::from_mins(15),
+            write_timeout_crowded: Duration::from_secs(60),
         }
     }
 }
@@ -84,6 +86,10 @@ struct Permit {
 }
 
 impl Gate {
+    fn crowded(&self) -> bool {
+        self.total.load(Ordering::Acquire) * 4 > self.maximum * 3
+    }
+
     fn admit(self: &Arc<Self>, peer: IpAddr, exempt: bool) -> Option<Permit> {
         let taken = self
             .total
@@ -158,6 +164,18 @@ pub fn parse_upstream(text: &str) -> Result<String, String> {
     Ok(authority.to_string())
 }
 
+fn make_client() -> Client<HttpConnector, Paced> {
+    let mut connector = HttpConnector::new();
+    connector.set_connect_timeout(Some(Duration::from_secs(5)));
+    connector.set_nodelay(true);
+    connector.enforce_http(true);
+    Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(64)
+        .pool_timer(TokioTimer::new())
+        .build(connector)
+}
+
 pub async fn run(
     listener: TcpListener,
     trap: Arc<Trap>,
@@ -171,15 +189,7 @@ pub async fn run(
         .map(|text| format!("http://{text}").parse::<Uri>())
         .transpose()
         .map_err(io::Error::other)?;
-    let mut connector = HttpConnector::new();
-    connector.set_connect_timeout(Some(Duration::from_secs(5)));
-    connector.set_nodelay(true);
-    connector.enforce_http(true);
-    let client = Client::builder(TokioExecutor::new())
-        .pool_idle_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(64)
-        .pool_timer(TokioTimer::new())
-        .build(connector);
+    let client = make_client();
     let gate = Arc::new(Gate {
         total: AtomicUsize::new(0),
         maximum: settings.connections,
@@ -223,7 +233,11 @@ pub async fn run(
         let permit = Arc::new(permit);
         _ = stream.set_nodelay(true);
         let mut stream = tokio_io_timeout::TimeoutStream::new(stream);
-        stream.set_write_timeout(Some(state.settings.write_timeout));
+        stream.set_write_timeout(Some(if gate.crowded() {
+            state.settings.write_timeout_crowded
+        } else {
+            state.settings.write_timeout
+        }));
         let stream = Box::pin(stream);
         let service_state = Arc::clone(&state);
         let service_permit = Arc::clone(&permit);
@@ -472,6 +486,7 @@ async fn forward(
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
     let (mut parts, body) = request.into_parts();
     strip_hop_by_hop(&mut parts.headers, upgrade);
+    parts.headers.remove(crate::peer::FRONT_MARK);
     let proxies = &state.settings.proxies;
     let keeps_chain = proxies.trusts(peer) || (proxies.trusted.is_empty() && is_internal(peer));
     let mut chain = String::new();
@@ -665,6 +680,13 @@ mod tests {
         assert_eq!(connection_room(4096, Some(1_048_576), true), (4096, None));
         assert_eq!(connection_room(4096, None, true), (4096, None));
         assert_eq!(connection_room(4096, Some(20), false), (16, Some(20)));
+    }
+
+    #[test]
+    fn a_slow_reader_gets_a_long_time_and_a_crowd_gets_a_short_one() {
+        let settings = Settings::default();
+        assert!(settings.write_timeout >= Duration::from_mins(15));
+        assert_eq!(settings.write_timeout_crowded, Duration::from_secs(60));
     }
 
     #[test]

@@ -260,6 +260,21 @@ sleep 1
 pkill -u "$(id -u)" -f slow.py
 
 echo
+echo "== live connections through the files for a server in front =="
+python3 /lab/live.py 8094 &
+sleep 1
+gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8094 --trusted-proxy 127.0.0.1 2>"$L/i.err" &
+sleep 1
+for port in 8080 8090; do
+  name=$([ "$port" = 8080 ] && echo "directly on gluepit" || echo "nginx-front.conf")
+  ok "$name: a websocket upgrade passes and echoes" 'python3 /lab/liveclient.py 127.0.0.1 $port ws | grep -q "ws=ok"'
+  ok "$name: server-sent events arrive as they are sent" 'python3 /lab/liveclient.py 127.0.0.1 $port sse | grep -q "sse=ok"'
+  ok "$name: an ordinary form still gets its answer" '[ "$(curl -s -o /dev/null -w %{http_code} -d a=1 http://127.0.0.1:$port/form)" = 200 ]'
+done
+pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8094'
+sleep 1
+
+echo
 echo "== caddy sends only the bait folder to gluepit =="
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1 2>"$L/e.err" &
 cat >"$L/Caddyfile" <<EOT
@@ -291,14 +306,27 @@ ok "caddy serves the site" 'curl -s http://127.0.0.1:8083/ | grep -q "the real s
 ok "caddy sends the bait to gluepit" '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8083/backup-archive/)" = 403 ]'
 bash /lab/agent.sh http://127.0.0.1:8083 127.0.0.6 4 "$L/agent2.out"
 ok "the agent behind caddy is caught with its own address" '[ "$(count ": caught " "$L/e.err")" = 1 ] && grep -q "caught 127.0.0.6 (forwarded-for address)" "$L/e.err"'
-gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8081 --trusted-proxy 127.0.0.1 2>"$L/h.err" &
-sleep 1
-XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8089 127.0.0.34 3 "$L/front3.out"
-ok "caddy-front.conf: the address is the visitor's, a forged X-Forwarded-For does not count, no warning" 'grep -q "caught 127.0.0.34 (forwarded-for address)" "$L/h.err" && ! grep -q "8.8.8.8" "$L/h.err" && ! grep ": caught" "$L/h.err" | grep -q warning'
-pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8081'
+caddy_front() {
+  local tag=$1 ip=$2
+  gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8094 --trusted-proxy 127.0.0.1 2>"$L/h-$tag.err" &
+  sleep 1
+  XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8089 "$ip" 3 "$L/front-$tag.out"
+  ok "caddy-front.conf with $tag: the address is the visitor's, a forged X-Forwarded-For does not count, no warning" 'grep -q "caught $ip (forwarded-for address)" "$L/h-$tag.err" && ! grep -q "8.8.8.8" "$L/h-$tag.err" && ! grep ": caught" "$L/h-$tag.err" | grep -q warning'
+  ok "caddy-front.conf with $tag: a websocket upgrade passes" 'python3 /lab/liveclient.py 127.0.0.1 8089 ws | grep -q "ws=ok"'
+  ok "caddy-front.conf with $tag: server-sent events arrive as they are sent" 'python3 /lab/liveclient.py 127.0.0.1 8089 sse | grep -q "sse=ok"'
+  pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8094'
+  sleep 1
+}
+echo "info  caddy of Debian: $(caddy version | cut -d' ' -f1), the newest: $(/usr/local/bin/caddy-new version | cut -d' ' -f1)"
+caddy_front debian 127.0.0.34
 static=$(curl -s -i http://127.0.0.1:8085/backup-archive/)
 ok "caddy-static.conf answers 403 with the note and html" 'echo "$static" | head -1 | grep -q 403 && echo "$static" | grep -qi "content-type: text/html" && echo "$static" | grep -q "$note"'
 caddy stop --config "$L/Caddyfile" --adapter caddyfile >/dev/null 2>&1
+/usr/local/bin/caddy-new start --config "$L/Caddyfile" --adapter caddyfile >"$L/caddy-new.out" 2>&1
+sleep 2
+caddy_front newest 127.0.0.35
+/usr/local/bin/caddy-new stop --config "$L/Caddyfile" --adapter caddyfile >/dev/null 2>&1
+pkill -u "$(id -u)" -f 'live.py 8094'
 stop_all
 
 echo
@@ -314,6 +342,24 @@ cat "$L/watch.out" "$L/watch.err"
 ok "watch says who followed the note, and exits 1" '[ "$rc" = 1 ] && grep -q "^caught 127.0.0.21 " "$L/watch.out"'
 ok "watch lists the scanner that stopped, and does not catch it" 'grep -q "^stopped 127.0.0.20" "$L/watch.out" && ! grep -q "caught 127.0.0.20" "$L/watch.out"'
 ok "watch leaves the ordinary visitors out" '! grep -q "127.0.0.22\|127.0.0.23" "$L/watch.out"'
+
+echo
+echo "== readers that are slow or that pause, with the default limits =="
+python3 /lab/live.py 8096 &
+gluepit serve --listen 127.0.0.1:8095 --upstream 127.0.0.1:8096 2>"$L/j.err" &
+sleep 1
+(curl -s --limit-rate 10k -m 330 -o "$L/slow.bin" http://127.0.0.1:8095/stream; echo "$?" >"$L/slow.rc") &
+slow_pid=$!
+(python3 /lab/pause.py 127.0.0.1 8095 90 >"$L/pause.out") &
+pause_pid=$!
+wait "$slow_pid" "$pause_pid"
+slow_bytes=$(stat -c %s "$L/slow.bin")
+echo "info  download at 10 KB/s for 330 s: $slow_bytes bytes, curl exit $(cat "$L/slow.rc"); pause of 90 s: $(cat "$L/pause.out")"
+ok "a download at 10 KB a second is not cut in 330 seconds" '[ "$(cat "$L/slow.rc")" = 28 ] && [ "$slow_bytes" -gt 3000000 ]'
+ok "a download that is paused for 90 seconds goes on" 'grep -q "pause=ok" "$L/pause.out"'
+
+pkill -u "$(id -u)" -f 'live.py 8096'
+stop_all
 
 nginx -c "$L/nginx.conf" -e "$L/nginx-error.log" -s stop 2>/dev/null
 echo

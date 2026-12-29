@@ -158,6 +158,7 @@ pub(crate) struct Setup {
     pub(crate) body_window: Duration,
     pub(crate) body_min_rate: u64,
     pub(crate) write_timeout: Duration,
+    pub(crate) write_timeout_crowded: Duration,
     pub(crate) require_mark: bool,
 }
 
@@ -178,7 +179,8 @@ impl Default for Setup {
             response_time: Duration::from_secs(60),
             body_window: Duration::from_secs(30),
             body_min_rate: 512,
-            write_timeout: Duration::from_secs(60),
+            write_timeout: Duration::from_mins(15),
+            write_timeout_crowded: Duration::from_secs(60),
             require_mark: false,
         }
     }
@@ -228,6 +230,7 @@ impl Site {
             body_window: setup.body_window,
             body_min_rate: setup.body_min_rate,
             write_timeout: setup.write_timeout,
+            write_timeout_crowded: setup.write_timeout_crowded,
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
