@@ -53,13 +53,17 @@ impl Running {
     }
 
     fn get(&self, path: &str) -> (u16, String) {
+        self.get_with(path, "")
+    }
+
+    fn get_with(&self, path: &str, headers: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n"
         )
         .unwrap();
         let mut raw = String::new();
@@ -68,6 +72,22 @@ impl Running {
         raw.push_str(&String::from_utf8_lossy(&bytes));
         let status = raw.split(' ').nth(1).unwrap().parse().unwrap();
         (status, raw)
+    }
+
+    fn note_from_the_page(&self) -> String {
+        let (_, page) = self.get("/backup-archive/");
+        let start = page
+            .find("/backup-archive/")
+            .and_then(|first| {
+                page[first + 16..]
+                    .find("/backup-archive/")
+                    .map(|n| first + 16 + n)
+            })
+            .expect("no note in the page");
+        let end = page[start..]
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap();
+        page[start..start + end].to_owned()
     }
 
     fn line_with(&self, needle: &str) -> String {
@@ -97,8 +117,7 @@ fn serve_runs_alerts_once_and_stops_on_a_termination_signal() {
     env.init();
     let server = Running::start(&env, &["--drip", "0s"], &[]);
     assert_eq!(server.get("/").0, 404);
-    assert_eq!(server.get("/backup-archive/").0, 403);
-    let note = env.note();
+    let note = server.note_from_the_page();
     assert_eq!(server.get(&note).0, 200);
     assert_eq!(server.get(&note).0, 200);
     let line = server.line_with("caught ");
@@ -154,9 +173,8 @@ fn serve_in_front_of_a_site_forwards_everything_else() {
     server.stop("TERM");
 }
 
-fn catch_one(env: &Env, server: &Running) {
-    server.get("/backup-archive/");
-    let note = env.note();
+fn catch_one(_env: &Env, server: &Running) {
+    let note = server.note_from_the_page();
     for _ in 0..4 {
         server.get(&note);
     }
@@ -221,4 +239,63 @@ fn the_webhook_address_can_come_from_a_file_that_only_the_owner_reads() {
         .expect("no webhook");
     check_webhook(&request, &server, &received);
     server.stop("TERM");
+}
+
+#[test]
+fn stopping_does_not_wait_for_a_webhook_that_never_answers() {
+    let env = Env::new();
+    env.init();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", silent.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in silent.incoming() {
+            let Ok(stream) = stream else { break };
+            held.push(stream);
+        }
+    });
+    let server = Running::start(
+        &env,
+        &["--drip", "0s", "--trusted-proxy", "127.0.0.1"],
+        &[("GLUEPIT_WEBHOOK", &url)],
+    );
+    for last in 1..=4 {
+        let header = format!("X-Forwarded-For: 203.0.113.{last}\r\n");
+        let (_, page) = server.get_with("/backup-archive/", &header);
+        let start = page.rfind("/backup-archive/").unwrap();
+        let end = page[start..]
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap();
+        let note = page[start..start + end].to_owned();
+        assert_eq!(server.get_with(&note, &header).0, 200);
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(server.stop("TERM"), Some(143));
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_start_says_that_no_proxy_was_named_and_what_follows_from_it() {
+    let env = Env::new();
+    env.init();
+    let server = Running::start(&env, &["--upstream", "127.0.0.1:9"], &[]);
+    let line = server.line_with("no trusted proxy named");
+    assert!(
+        line.contains("no limit per address") && line.contains("--trusted-proxy"),
+        "{line}"
+    );
+    server.stop("TERM");
+}
+
+#[test]
+fn a_closed_terminal_stops_it_with_a_word_and_129() {
+    let env = Env::new();
+    env.init();
+    let server = Running::start(&env, &[], &[]);
+    let code = server.stop("HUP");
+    assert_eq!(code, Some(129));
 }

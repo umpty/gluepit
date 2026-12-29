@@ -130,9 +130,8 @@ async fn all_clients_together_hold_at_most_the_trap_connections_of_the_limit() {
         )
         .await;
     }
-    let note = site.note();
     let replies = futures_util::future::join_all(addresses.iter().map(|address| {
-        let note = note.clone();
+        let note = site.note_for(address);
         async move {
             request(site.addr, "GET", &note, &[("X-Forwarded-For", address)])
                 .await
@@ -157,9 +156,9 @@ async fn a_flood_of_clients_that_never_took_the_bait_costs_the_trap_nothing() {
         ..Setup::default()
     })
     .await;
-    let note = site.note();
     for index in 0..300u32 {
         let address = format!("203.0.{}.{}", index / 250, index % 250 + 1);
+        let note = site.note_for(&address);
         let reply = request(site.addr, "GET", &note, &[("X-Forwarded-For", &address)]).await;
         assert_eq!(reply.status, 404);
     }
@@ -279,6 +278,7 @@ async fn a_connection_that_never_finishes_its_request_is_closed() {
 async fn one_address_cannot_fill_the_connections_of_everybody() {
     let site = Site::start(Setup {
         per_address: 4,
+        trusted: vec!["10.0.0.0/8"],
         header_timeout: Duration::from_secs(30),
         ..Setup::default()
     })

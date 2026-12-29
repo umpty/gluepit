@@ -9,7 +9,7 @@ pub const TRAP_PORT: u16 = 8099;
 
 pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
     let bait = layout.bait();
-    let page = page::error_page(layout, status);
+    let page = page::error_page(layout, status, layout.note());
     let code = status.code();
     let challenge = if status == Status::Unauthorized {
         "\n    add_header WWW-Authenticate 'Basic realm=\"archive\"' always;"
@@ -28,27 +28,27 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
         (
             "nginx.conf",
             format!(
-                "location ^~ {bait} {{\n    access_log off;\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n}}\n"
+                "location ^~ {bait} {{\n    access_log off;\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header Forwarded \"\";\n    proxy_set_header CF-Connecting-IP \"\";\n    proxy_set_header True-Client-IP \"\";\n    proxy_set_header X-Real-IP \"\";\n    proxy_set_header X-Client-IP \"\";\n    proxy_set_header X-Cluster-Client-IP \"\";\n}}\n"
             ),
         ),
         (
             "nginx-static.conf",
             format!(
                 "location ^~ {bait} {{\n    default_type text/html;{challenge}\n    return {code} '{}';\n}}\n",
-                page::error_page(layout, status).replace('\n', "")
+                page::error_page(layout, status, layout.note()).replace('\n', "")
             ),
         ),
         (
             "caddy.conf",
             format!(
-                "handle {bait}* {{\n    reverse_proxy 127.0.0.1:{TRAP_PORT} {{\n        flush_interval -1\n    }}\n}}\n"
+                "handle {bait}* {{\n    reverse_proxy 127.0.0.1:{TRAP_PORT} {{\n        flush_interval -1\n        header_up -Forwarded\n        header_up -CF-Connecting-IP\n        header_up -True-Client-IP\n        header_up -X-Real-IP\n        header_up -X-Client-IP\n        header_up -X-Cluster-Client-IP\n    }}\n}}\n"
             ),
         ),
         (
             "caddy-static.conf",
             format!(
                 "handle {bait}* {{\n    header Content-Type \"text/html; charset=utf-8\"{caddy_challenge}\n    respond `{}` {code}\n}}\n",
-                page::error_page(layout, status).replace('\n', "")
+                page::error_page(layout, status, layout.note()).replace('\n', "")
             ),
         ),
     ]
@@ -138,6 +138,29 @@ mod tests {
             assert_eq!(
                 lookup("nginx-static.conf").contains("WWW-Authenticate"),
                 status == Status::Unauthorized
+            );
+        }
+    }
+
+    #[test]
+    fn the_nginx_file_clears_the_headers_a_visitor_could_use_to_choose_its_address() {
+        let files = all(&layout(), Status::Forbidden);
+        let nginx = &files
+            .iter()
+            .find(|(name, _)| *name == "nginx.conf")
+            .unwrap()
+            .1;
+        for header in [
+            "CF-Connecting-IP",
+            "True-Client-IP",
+            "X-Real-IP",
+            "X-Client-IP",
+            "X-Cluster-Client-IP",
+            "Forwarded",
+        ] {
+            assert!(
+                nginx.contains(&format!("proxy_set_header {header} \"\";")),
+                "{header}"
             );
         }
     }

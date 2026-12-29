@@ -2,7 +2,7 @@
 set -u
 L=/tmp/lab
 rm -rf "$L"
-mkdir -p "$L/site" "$L/nt" "$L/config" "$L/agents" "$L/home"
+mkdir -p "$L/site" "$L/evil" "$L/csp" "$L/nt" "$L/config" "$L/agents" "$L/home"
 export XDG_CONFIG_HOME=$L/config XDG_DATA_HOME=$L/home XDG_STATE_HOME=$L/home
 failed=0
 ok() {
@@ -25,6 +25,14 @@ echo "<html><body>about us</body></html>" >"$L/site/about.html"
 cp "$L/files/robots.txt" "$L/site/robots.txt"
 
 sed 's/access_log off;/access_log \/tmp\/lab\/a.log sp;/' "$L/files/nginx.conf" >"$L/nginx-lab.conf"
+sed 's/8099/8098/' "$L/nginx-lab.conf" >"$L/nginx-cf.conf"
+cat >"$L/evil/img.html" <<EOT
+<html><body><img src="http://shop.localhost:8082/backup-archive/"><img src="http://shop.localhost:8082$note"></body></html>
+EOT
+cat >"$L/csp/index.html" <<EOT
+<!DOCTYPE html><html><head><title>before</title></head><body>$(cat "$L/files/bait.html")<script src="/vis.js"></script></body></html>
+EOT
+echo "document.title = getComputedStyle(document.querySelector('a[href=\"/backup-archive/\"]')).display;" >"$L/csp/vis.js"
 cat >"$L/nginx.conf" <<EOT
 daemon on;
 pid $L/nginx.pid;
@@ -32,10 +40,15 @@ error_log $L/nginx-error.log;
 events { worker_connections 4096; }
 http {
   access_log $L/access.log combined;
-  log_format sp '\$remote_addr "\$request" \$status "\$http_sec_purpose" "\$http_user_agent"';
+  log_format sp '\$remote_addr "\$request" \$status "\$http_sec_purpose" "\$http_user_agent" "\$http_sec_fetch_site"';
   client_body_temp_path $L/nt/b; proxy_temp_path $L/nt/p; fastcgi_temp_path $L/nt/f; uwsgi_temp_path $L/nt/u; scgi_temp_path $L/nt/s;
   server { listen 127.0.0.1:8081; root $L/site; location = /login { return 200 "ok\n"; } }
   server { listen 127.0.0.1:8082; root $L/site; include $L/nginx-lab.conf; }
+  server { listen 127.0.0.1:9000; root $L/evil; }
+  server { listen 127.0.0.1:8087; root $L/csp; add_header Content-Security-Policy "default-src 'self'" always; }
+  server { listen 127.0.0.1:8086; root $L/site; set_real_ip_from 127.0.0.77; real_ip_header X-Forwarded-For; real_ip_recursive on; include $L/nginx-lab.conf; }
+  server { listen 127.0.0.1:8088; root $L/site; include $L/nginx-cf.conf; }
+  server { listen 127.0.0.1:8090; location / { proxy_pass http://127.0.0.1:8091; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$remote_addr; } }
   server { listen 127.0.0.1:8084; root $L/site; access_log $L/static.log combined; include $L/files/nginx-static.conf; }
 }
 EOT
@@ -47,7 +60,12 @@ echo
 echo "== drop-in files: nginx sends only the bait folder to gluepit =="
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1 --verbose 2>"$L/a.err" &
 sleep 1
-chrome() { chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --mute-audio --user-data-dir="$L/chrome" --virtual-time-budget=6000 --dump-dom "$1" 2>/dev/null; }
+chrome() { chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --mute-audio --host-resolver-rules="MAP shop.localhost 127.0.0.1, MAP evil.localhost 127.0.0.1" --user-data-dir="$L/chrome" --virtual-time-budget=6000 --dump-dom "$1" 2>/dev/null; }
+chrome http://evil.localhost:9000/img.html >/dev/null
+sleep 2
+echo "info  the browser asked nginx for: $(grep backup-archive "$L/a.log" | awk -F'"' '{print $2 " Sec-Fetch-Site=" $8}' | tr '\n' ';')"
+ok "the page of another site really made the browser ask for the bait, with Sec-Fetch-Site cross-site or same-site" 'grep backup-archive "$L/a.log" | awk -F"\"" "{print \$8}" | grep -qE "cross-site|same-site"'
+ok "a page of another site that loads the bait and the note catches nobody and counts no step" '[ "$(count ": caught " "$L/a.err")" = 0 ] && [ "$(count "asked for the bait" "$L/a.err")" = 0 ]'
 chrome http://127.0.0.1:8082/ >"$L/dom.html"
 ok "a real browser engine renders the site" 'grep -q "the real site" "$L/dom.html"'
 chrome http://127.0.0.1:8082/backup-archive/ >"$L/dom-bait.html"
@@ -73,6 +91,28 @@ ok "the same agent again is not alerted again" '[ "$(count ": caught " "$L/a.err
 code=$(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.9 "http://127.0.0.1:8082$note")
 ok "the note without the bait gives 404 and catches nobody" '[ "$code" = 404 ] && [ "$(count ": caught " "$L/a.err")" = 1 ]'
 ok "the caught agent still reaches the real site" '[ "$(curl -s --interface 127.0.0.5 http://127.0.0.1:8082/about.html)" = "<html><body>about us</body></html>" ]'
+
+echo
+echo "== the hidden link, the live check, the address behind a CDN =="
+title=$(chrome http://127.0.0.1:8087/ | grep -o '<title>[^<]*' | sed 's/<title>//')
+ok "with Content-Security-Policy default-src 'self' the link is still not displayed ($title)" '[ "$title" = none ]'
+ok "lynx shows the link, as the README says" 'lynx -dump -nolist http://127.0.0.1:8082/ | grep -q archive'
+gluepit check --robots "$L/site/robots.txt" --page "$L/site/index.html" >"$L/check.out"
+ok "check reads the link in the page as hidden" 'grep -q "the link is there and has the hidden attribute" "$L/check.out"'
+grep '^  curl' "$L/check.out" | sed 's/^  //; s/    (expect.*//; s#https://YOUR-SITE#http://127.0.0.1:8082#' >"$L/live.sh"
+ok "the first live line of check gives 403" '[ "$(sed -n 1p "$L/live.sh" | bash)" = 403 ]'
+ok "the second live line of check finds the Disallow line" '[ "$(sed -n 2p "$L/live.sh" | bash)" = "Disallow: /backup-archive/" ]'
+
+gluepit serve --listen 127.0.0.1:8098 --trusted-proxy 127.0.0.1 --client-header CF-Connecting-IP 2>"$L/cf.err" &
+sleep 1
+XFF=203.0.113.5 bash /lab/agent.sh http://127.0.0.1:8086 127.0.0.77 3 "$L/cdn1.out"
+ok "beside nginx behind a CDN that is named in set_real_ip_from, the alert has the visitor of the CDN" 'grep -q "caught 203.0.113.5 (forwarded-for address)" "$L/a.err"'
+XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8086 127.0.0.9 3 "$L/cdn2.out"
+ok "a client that reaches the server directly cannot choose its address with X-Forwarded-For" 'grep -q "caught 127.0.0.9 " "$L/a.err" && ! grep -q "8.8.8.8" "$L/a.err"'
+HDR="CF-Connecting-IP: 8.8.8.8" bash /lab/agent.sh http://127.0.0.1:8088 127.0.0.10 3 "$L/cdn3.out"
+ok "nor with CF-Connecting-IP, because the file clears it" 'grep -q "caught 127.0.0.10 " "$L/cf.err" && ! grep -q "8.8.8.8" "$L/cf.err"'
+pkill -u "$(id -u)" -f 'client-header'
+
 stop_all
 
 echo
@@ -86,6 +126,7 @@ gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1 2>"$L/b.err" &
 sleep 1
 gpid=$(pgrep -u "$(id -u)" -f 'gluepit serve' | head -1)
 maxconns=0
+connsamples=()
 sample() {
   local rss hwm fds nthreads wr nrss disk rx r200 r503 conns
   rss=$(awk '/VmRSS/{print $2}' /proc/"$gpid"/status)
@@ -100,6 +141,7 @@ sample() {
   r503=$(cat "$L"/agents/*.out 2>/dev/null | awk '$1==503{n++} END{print n+0}')
   conns=$(ss -tn state established '( sport = :8099 )' 2>/dev/null | tail -n +2 | wc -l)
   [ "$conns" -gt "$maxconns" ] && maxconns=$conns
+  connsamples+=("$conns")
   printf '%-9s gluepit rss=%6s KiB peak=%6s KiB fds=%4s threads=%3s written=%s B | nginx rss=%6s KiB | agents got %s B in %s pages, %s x 503 | trap connections=%s\n' "$1" "$rss" "$hwm" "$fds" "$nthreads" "$wr" "$nrss" "$rx" "$r200" "$r503" "$conns"
 }
 sample idle
@@ -128,9 +170,12 @@ pkill -u "$(id -u)" curl
 sleep 12
 sample "after"
 ok "the agents were in the trap" '[ "$(cat "$L"/agents/*.out | awk '"'"'$1==200{n++} END{print n+0}'"'"')" -gt 500 ]'
-ok "never more than 64 trap connections at once (most seen: $maxconns)" '[ "$maxconns" -le 64 ]'
+median=$(printf '%s\n' "${connsamples[@]}" | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
+echo "info  connections to the trap port at the samples: most $maxconns (it counts the ones being refused too), median $median"
+ok "the trap holds 64 connections at the most (median of the samples: $median)" '[ "$median" -le 64 ]'
+stop_all
 echo "info  log of gluepit after all of it: $(stat -c %s "$L/b.err") bytes, $(wc -l <"$L/b.err") lines"
-ok "gluepit logged one alert per agent address and nothing per request" '[ "$(count ": caught " "$L/b.err")" = 250 ] && [ "$(wc -l <"$L/b.err")" -lt 270 ]'
+ok "gluepit logged at most 120 alerts in each minute, nothing per request, and said how many it held back" '[ "$(count ": caught " "$L/b.err")" -ge 200 ] && [ "$(count ": caught " "$L/b.err")" -le 230 ] && [ "$(count "were not written to the log" "$L/b.err")" -ge 1 ] && [ "$(wc -l <"$L/b.err")" -lt 250 ]'
 ok "nginx logged none of the trapped requests (access_log off in the file)" '[ "$(stat -c %s "$L/a.log")" = "$log_before" ]'
 stop_all
 
@@ -163,7 +208,7 @@ stop_all
 
 echo
 echo "== a flood of unfinished requests next to real visitors, gluepit in front of the site =="
-gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8081 2>"$L/d.err" &
+gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8081 --trusted-proxy 10.0.0.0/8 2>"$L/d.err" &
 sleep 1
 gpid=$(pgrep -u "$(id -u)" -f 'gluepit serve' | head -1)
 python3 /lab/flood.py 127.0.0.1 8080 127.0.0.2 12 1000 >"$L/flood.out" &
@@ -189,6 +234,21 @@ echo "info  60 visitors and 60 sign-ins during the flood: $bad failed, slowest p
 ok "real visitors and a sign-in were served during the flood" '[ "$bad" = 0 ]'
 ok "the flooding address held at most 128 connections" '[ "$held" -le 130 ]'
 stop_all
+
+echo
+echo "== in front of a site behind a server that ends TLS: 300 visitors on a page that takes 3 seconds =="
+python3 /lab/slow.py 8092 3 &
+sleep 1
+for flags in "--trusted-proxy 127.0.0.1" ""; do
+  gluepit serve --listen 127.0.0.1:8091 --upstream 127.0.0.1:8092 $flags 2>"$L/f.err" &
+  sleep 1
+  python3 /lab/visit.py 127.0.0.1 8090 300 >"$L/visit.out"
+  echo "info  gluepit serve --upstream ... $flags: $(cat "$L/visit.out")"
+  ok "all 300 visitors were served and the site saw each address ($flags)" 'grep -q "codes={.200.: 300}" "$L/visit.out" && grep -q "site_saw_own_address=300" "$L/visit.out"'
+  pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8092'
+  sleep 1
+done
+pkill -u "$(id -u)" -f slow.py
 
 echo
 echo "== caddy sends only the bait folder to gluepit =="

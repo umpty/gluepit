@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::text::{clean, rfc3339};
 
 pub const WEBHOOK_PER_MINUTE: u32 = 30;
+pub const LOG_PER_MINUTE: u32 = 120;
 const QUEUE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +48,16 @@ impl Alert {
         "followed the note in the error page",
     ];
 
+    pub const CAVEAT: &'static str = "a person can do this too: look before you block";
+
     pub fn line(&self) -> String {
         let mut line = format!(
-            "caught {} ({} address): {}, then {}",
+            "caught {} ({} address): {}, then {}; {}",
             self.address,
             self.source.name(),
             Self::DID[0],
-            Self::DID[1]
+            Self::DID[1],
+            Self::CAVEAT
         );
         if let Some(warning) = self.warning {
             line.push_str("; warning: ");
@@ -69,6 +73,7 @@ impl Alert {
             "address": self.address.to_string(),
             "address_source": self.source.name(),
             "did": Self::DID,
+            "caveat": Self::CAVEAT,
             "warning": self.warning,
             "text": format!("gluepit: {}", self.line()),
         })
@@ -137,7 +142,9 @@ pub enum WebhookError {
 
 pub struct Webhook {
     sender: Mutex<Option<SyncSender<String>>>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    finished: Mutex<Option<mpsc::Receiver<()>>>,
+    pending: Arc<AtomicUsize>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Webhook {
@@ -156,25 +163,35 @@ impl Webhook {
             .build()
             .into();
         let (sender, receiver) = mpsc::sync_channel::<String>(QUEUE);
-        let worker = std::thread::spawn(move || {
+        let (done, finished) = mpsc::channel::<()>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (count, stop) = (Arc::clone(&pending), Arc::clone(&stopping));
+        std::thread::spawn(move || {
             for body in receiver {
-                let result = agent
-                    .post(&url)
-                    .header("content-type", "application/json")
-                    .send(body.as_bytes());
-                match result {
-                    Ok(response) if response.status().is_success() => {}
-                    Ok(response) => log.line(&format!(
-                        "the webhook answered with status {}",
-                        response.status().as_u16()
-                    )),
-                    Err(_) => log.line("the webhook could not be reached"),
+                if !stop.load(Ordering::Acquire) {
+                    let result = agent
+                        .post(&url)
+                        .header("content-type", "application/json")
+                        .send(body.as_bytes());
+                    match result {
+                        Ok(response) if response.status().is_success() => {}
+                        Ok(response) => log.line(&format!(
+                            "the webhook answered with status {}",
+                            response.status().as_u16()
+                        )),
+                        Err(_) => log.line("the webhook could not be reached"),
+                    }
                 }
+                count.fetch_sub(1, Ordering::AcqRel);
             }
+            _ = done.send(());
         });
         Ok(Self {
             sender: Mutex::new(Some(sender)),
-            worker: Mutex::new(Some(worker)),
+            finished: Mutex::new(Some(finished)),
+            pending,
+            stopping,
         })
     }
 
@@ -183,26 +200,34 @@ impl Webhook {
             .sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match sender.as_ref().map(|sender| sender.try_send(body)) {
-            Some(Ok(())) => Ok(()),
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        let sent = match sender.as_ref().map(|sender| sender.try_send(body)) {
+            Some(Ok(())) => return Ok(()),
             Some(Err(TrySendError::Full(_))) => Err("the webhook queue is full"),
             _ => Err("the webhook is closed"),
-        }
+        };
+        self.pending.fetch_sub(1, Ordering::AcqRel);
+        sent
     }
 
-    pub fn finish(&self) {
+    pub fn finish(&self, wait: Duration) -> usize {
         self.sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(worker) = self
-            .worker
+        let finished = self
+            .finished
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            _ = worker.join();
+            .take();
+        let Some(finished) = finished else {
+            return 0;
+        };
+        if finished.recv_timeout(wait).is_ok() {
+            return 0;
         }
+        self.stopping.store(true, Ordering::Release);
+        self.pending.load(Ordering::Acquire)
     }
 }
 
@@ -215,6 +240,7 @@ pub struct Notifier {
     log: Option<Arc<Log>>,
     webhook: Option<Webhook>,
     window: Mutex<Window>,
+    lines: Mutex<(Instant, u32, u32)>,
 }
 
 impl Notifier {
@@ -226,6 +252,7 @@ impl Notifier {
                 start: Instant::now(),
                 sent: 0,
             }),
+            lines: Mutex::new((Instant::now(), 0, 0)),
         }
     }
 
@@ -262,12 +289,51 @@ impl Notifier {
         if let Some(Err(reason)) = sent {
             _ = write!(line, "; not sent to the webhook: {reason}");
         }
-        self.note(&line);
+        let (write, summary) = {
+            let mut lines = self
+                .lines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            let mut summary = None;
+            if now.duration_since(lines.0) >= Duration::from_secs(60) {
+                summary = (lines.2 > 0).then_some(lines.2);
+                *lines = (now, 0, 0);
+            }
+            lines.1 += 1;
+            if lines.1 > LOG_PER_MINUTE {
+                lines.2 += 1;
+            }
+            (lines.1 <= LOG_PER_MINUTE, summary)
+        };
+        if let Some(held) = summary {
+            self.note(&format!(
+                "{held} alerts in the minute before were not written to the log"
+            ));
+        }
+        if write {
+            self.note(&line);
+        }
     }
 
-    pub fn finish(&self) {
+    pub fn finish(&self, wait: Duration) {
+        let held = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .2;
+        if held > 0 {
+            self.note(&format!(
+                "{held} alerts were not written to the log in the last minute"
+            ));
+        }
         if let Some(webhook) = &self.webhook {
-            webhook.finish();
+            let unsent = webhook.finish(wait);
+            if unsent > 0 {
+                self.note(&format!(
+                    "stopping: {unsent} alerts were not sent to the webhook, it did not answer in time"
+                ));
+            }
         }
     }
 }
@@ -303,6 +369,7 @@ mod tests {
             [
                 "address",
                 "address_source",
+                "caveat",
                 "did",
                 "event",
                 "text",
@@ -386,7 +453,7 @@ mod tests {
         let notifier = Notifier::new(Some(log), Some(webhook));
         notifier.caught(&alert(Source::Connection, None));
         let request = receive(&listener);
-        notifier.finish();
+        notifier.finish(Duration::from_secs(30));
         assert!(request.starts_with("POST /hook?token=secret-token HTTP/1.1"));
         assert!(
             request
@@ -414,7 +481,7 @@ mod tests {
         let webhook = Webhook::start(&url, Arc::clone(&log), Duration::from_secs(2)).unwrap();
         let notifier = Notifier::new(Some(log), Some(webhook));
         notifier.caught(&alert(Source::Connection, None));
-        notifier.finish();
+        notifier.finish(Duration::from_secs(30));
         let log = buffer.text();
         assert!(log.contains("could not be reached"), "{log}");
         assert!(
@@ -435,10 +502,62 @@ mod tests {
         for _ in 0..40 {
             notifier.caught(&alert(Source::Connection, None));
         }
-        notifier.finish();
+        notifier.finish(Duration::from_secs(30));
         let log = buffer.text();
         assert_eq!(log.matches("caught 203.0.113.7").count(), 40);
         assert_eq!(log.matches("limit of 30 a minute").count(), 10);
+    }
+
+    #[test]
+    fn a_webhook_that_never_answers_does_not_keep_the_program_from_stopping() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let silent = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept() {
+                held.push(stream);
+            }
+        });
+        let buffer = Capture::default();
+        let log = Log::new(buffer.clone());
+        let webhook = Webhook::start(&url, Arc::clone(&log), Duration::from_secs(60)).unwrap();
+        let notifier = Notifier::new(Some(log), Some(webhook));
+        for _ in 0..5 {
+            notifier.caught(&alert(Source::Connection, None));
+        }
+        let started = Instant::now();
+        notifier.finish(Duration::from_millis(500));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            buffer
+                .text()
+                .contains("alerts were not sent to the webhook"),
+            "{}",
+            buffer.text()
+        );
+        drop(silent);
+    }
+
+    #[test]
+    fn the_log_gets_at_most_120_alerts_a_minute_and_says_how_many_it_held_back() {
+        let buffer = Capture::default();
+        let notifier = Notifier::new(Some(Log::new(buffer.clone())), None);
+        for _ in 0..150 {
+            notifier.caught(&alert(Source::Connection, None));
+        }
+        assert_eq!(buffer.text().matches("caught 203.0.113.7").count(), 120);
+        notifier.finish(Duration::from_secs(1));
+        assert!(
+            buffer
+                .text()
+                .contains("30 alerts were not written to the log"),
+            "{}",
+            buffer.text()
+        );
     }
 
     #[test]
@@ -449,7 +568,7 @@ mod tests {
             Duration::from_secs(1),
         )
         .unwrap();
-        webhook.finish();
+        webhook.finish(Duration::from_secs(30));
         assert_eq!(webhook.send("x".into()), Err("the webhook is closed"));
     }
 }

@@ -41,6 +41,16 @@ impl Robots {
         Self { groups }
     }
 
+    pub fn agents(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for name in self.groups.iter().flat_map(|group| group.agents.iter()) {
+            if name != "*" && !name.is_empty() && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
     pub fn allows(&self, agent: &str, path: &str) -> bool {
         let agent = agent.to_ascii_lowercase();
         let best = self

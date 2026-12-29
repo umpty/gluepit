@@ -13,6 +13,7 @@ One alert per client address. It holds the address and what the client did, and 
 | `address` | the client address |
 | `address_source` | `connection` (the address of the connection), `forwarded-for` (from a header of a trusted proxy) or `log` (from an access log, `watch`) |
 | `did` | what the client did, as two sentences: asked for the hidden path that robots.txt forbids, followed the note in the error page |
+| `caveat` | `a person can do this too: look before you block` |
 | `warning` | `null`, or a sentence saying the address may be the address of a proxy |
 | `text` | one line for chat tools that show a `text` field |
 
@@ -28,7 +29,7 @@ An IPv6 client is one client per /64 network. The alert names the address that w
 
 ## `gluepit check --json`
 
-One object: `bait`, `note`, `visitors` (a list of `name`, `steps` with `request` and `answer`, `caught`, `as_expected`), `alert` (the line the agent would cause, or `null`), `robots_forbids_bait` and `page_has_hidden_link` (`true`, `false` or `null` when no file was given) and `limits`.
+One object. `simulation` is always `true`: check does not look at a server. `bait`, `note` (the note of the static files and of `watch`, the same for every visitor), `visitors` (a list of `name`, `steps` with `request` and `answer`, `caught`, `as_expected`; `caught` is read from the alert that the simulation caused, not set in advance), `alert` (the line that the client would cause, or `null`), `robots_forbids_bait` (`true`, `false`, or `null` when no file was given), `crawlers_let_in` (the names in your robots.txt and the common ones that may enter), `link` (`hidden`, `visible`, `missing`, or `null`), `page_has_hidden_link` and `limits`.
 
 ## `gluepit watch --json`
 
@@ -43,5 +44,5 @@ One object per line. The caught ones are alerts as above. With `--all` the other
 | `robots.txt` | the lines to add to your robots.txt |
 | `bait.html` | the hidden link to add to a page of your site |
 | `error.html` | the error page with the note, for a server that sends it itself |
-| `nginx.conf`, `caddy.conf` | send the bait folder to `gluepit serve` on 127.0.0.1:8099 |
+| `nginx.conf`, `caddy.conf` | send the bait folder to `gluepit serve` on 127.0.0.1:8099, and clear the headers that a visitor could use to choose its address. They go inside the `server` block or the site block |
 | `nginx-static.conf`, `caddy-static.conf` | answer the bait folder with the error page, for `gluepit watch` |

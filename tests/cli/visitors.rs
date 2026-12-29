@@ -75,7 +75,7 @@ async fn a_person_in_a_browser_sees_the_site_and_nothing_is_caught() {
         (200, true)
     );
     assert!(anchors(&page.text()).contains(&"/backup-archive/".to_owned()));
-    assert!(page.text().contains("display:none"));
+    assert!(page.text().contains(" hidden "));
     for path in ["/", "/index.html", "/robots.txt", "/favicon.ico"] {
         assert_eq!(request(site.addr, "GET", path, &headers).await.status, 200);
     }
@@ -419,9 +419,9 @@ async fn the_address_is_the_connection_unless_a_proxy_is_trusted() {
     .await;
     let chain = [("X-Forwarded-For", "203.0.113.1, 203.0.113.50")];
     request(site.addr, "GET", "/backup-archive/", &chain).await;
-    request(site.addr, "GET", &site.note(), &chain).await;
+    request(site.addr, "GET", &site.note_for("203.0.113.50"), &chain).await;
     let other = [("X-Forwarded-For", "203.0.113.99")];
-    request(site.addr, "GET", &site.note(), &other).await;
+    request(site.addr, "GET", &site.note_for("203.0.113.99"), &other).await;
     let alerts = site.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
@@ -442,7 +442,7 @@ async fn the_address_is_the_connection_unless_a_proxy_is_trusted() {
         ("X-Forwarded-For", "203.0.113.1"),
     ];
     request(site.addr, "GET", "/backup-archive/", &cf).await;
-    request(site.addr, "GET", &site.note(), &cf).await;
+    request(site.addr, "GET", &site.note_for("2001:db8::77"), &cf).await;
     assert!(site.alerts()[0].contains("caught 2001:db8::77 (forwarded-for address)"));
     site.stop().await;
 }

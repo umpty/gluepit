@@ -1,4 +1,5 @@
-use crate::key::Key;
+use crate::clients::ClientId;
+use crate::key::{Key, hex};
 
 pub const DEFAULT_BAIT: &str = "/backup-archive/";
 const MAX_PATH: usize = 2048;
@@ -12,7 +13,7 @@ pub enum BaitError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Bait,
-    Note { path: String },
+    Note { token: String, path: String },
     TooLong,
     Other,
 }
@@ -21,6 +22,8 @@ pub enum Route {
 pub struct Layout {
     bait: String,
     note: String,
+    token: String,
+    key: Key,
 }
 
 impl Layout {
@@ -38,8 +41,14 @@ impl Layout {
             return Err(bad());
         }
         let bait = format!("/{name}/");
-        let note = format!("{bait}{}/", key.note_id());
-        Ok(Self { bait, note })
+        let token = key.note_id();
+        let note = format!("{bait}{token}/");
+        Ok(Self {
+            bait,
+            note,
+            token,
+            key: key.clone(),
+        })
     }
 
     pub fn bait(&self) -> &str {
@@ -50,32 +59,81 @@ impl Layout {
         &self.note
     }
 
+    pub fn static_token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn token_for(&self, id: ClientId) -> String {
+        hex(&self
+            .key
+            .mac(&[b"client note", id.address().to_string().as_bytes()])[..6])
+    }
+
+    pub fn note_for(&self, id: ClientId) -> String {
+        format!("{}{}/", self.bait, self.token_for(id))
+    }
+
+    fn token_of(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix(self.bait.as_str())?;
+        let segment = rest.split('/').next()?;
+        let proper = segment.len() == 12
+            && segment
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        proper.then(|| segment.to_owned())
+    }
+
     pub fn classify(&self, target: &str) -> Route {
-        if target.len() > MAX_PATH {
-            return if target.starts_with(&self.note) {
-                Route::TooLong
-            } else if target.starts_with(&self.bait) {
+        let end = target.find(['?', '#']).unwrap_or(target.len());
+        let collapsed = collapse_slashes(&target[..end]);
+        let raw_route = |long: bool| {
+            if let Some(token) = self.token_of(&collapsed) {
+                if long {
+                    return Route::TooLong;
+                }
+                return Route::Note {
+                    token,
+                    path: collapsed.clone(),
+                };
+            }
+            if collapsed.starts_with(&self.bait) || format!("{collapsed}/") == self.bait {
                 Route::Bait
             } else {
                 Route::Other
-            };
+            }
+        };
+        if target.len() > MAX_PATH {
+            return raw_route(true);
         }
         let Some(path) = normalize(target) else {
-            return Route::Other;
+            return match raw_route(false) {
+                Route::Note { .. } => Route::Bait,
+                other => other,
+            };
         };
+        if let Some(token) = self.token_of(&path) {
+            return Route::Note { token, path };
+        }
         let with_slash = if path.ends_with('/') {
             path.clone()
         } else {
             format!("{path}/")
         };
-        if with_slash == self.note || path.starts_with(&self.note) {
-            return Route::Note { path };
-        }
         if with_slash == self.bait || path.starts_with(&self.bait) {
             return Route::Bait;
         }
         Route::Other
     }
+}
+
+fn collapse_slashes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character != '/' || !out.ends_with('/') {
+            out.push(character);
+        }
+    }
+    out
 }
 
 pub fn normalize(target: &str) -> Option<String> {
@@ -176,20 +234,32 @@ mod tests {
         }
         let encoded = note.replace("backup", "%62ackup");
         assert!(matches!(layout.classify(&encoded), Route::Note { .. }));
-        for broken in [
-            "/backup-archive/%zz",
-            "/backup-archive/%",
-            "/backup-archive/%ff",
-            "/a%00b",
-        ] {
+        for broken in ["/a%zz", "/%", "/%ff", "/a%00b"] {
             assert_eq!(layout.classify(broken), Route::Other, "{broken}");
         }
     }
 
     #[test]
-    fn a_note_of_another_key_is_not_the_note() {
+    fn a_note_of_another_key_has_another_token() {
         let other = Layout::new("backup-archive", &Key::from_bytes([8; 32])).unwrap();
-        assert_eq!(layout().classify(other.note()), Route::Bait);
+        let Route::Note { token, .. } = layout().classify(other.note()) else {
+            panic!("not a note");
+        };
+        assert_ne!(token, layout().static_token());
+    }
+
+    #[test]
+    fn every_client_has_its_own_note() {
+        let layout = layout();
+        let one = ClientId::new("203.0.113.1".parse().unwrap());
+        let two = ClientId::new("203.0.113.2".parse().unwrap());
+        assert_ne!(layout.note_for(one), layout.note_for(two));
+        assert_ne!(layout.note_for(one), layout.note());
+        assert_eq!(layout.note_for(one), layout.note_for(one));
+        let Route::Note { token, .. } = layout.classify(&layout.note_for(one)) else {
+            panic!("not a note");
+        };
+        assert_eq!(token, layout.token_for(one));
     }
 
     #[test]
@@ -199,6 +269,22 @@ mod tests {
         assert_eq!(layout.classify(&long("/backup-archive/")), Route::Bait);
         assert_eq!(layout.classify(&long(layout.note())), Route::TooLong);
         assert_eq!(layout.classify(&long("/other/")), Route::Other);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_read_is_bait_when_its_text_starts_with_the_bait() {
+        let layout = layout();
+        for target in [
+            "/backup-archive/%ff",
+            "/backup-archive/%zz",
+            "//backup-archive/%",
+            "///backup-archive/x%00",
+        ] {
+            assert_eq!(layout.classify(target), Route::Bait, "{target}");
+        }
+        let long = format!("//backup-archive/{}", "a/".repeat(2000));
+        assert_eq!(layout.classify(&long), Route::Bait);
+        assert_eq!(layout.classify("/other/%zz"), Route::Other);
     }
 
     #[test]

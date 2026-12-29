@@ -65,12 +65,22 @@ async fn bodies_headers_and_the_host_reach_the_site() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_forwarded_for_the_site_sees_is_the_real_peer_and_cannot_be_forged() {
-    let (site, _) = through().await;
+    let upstream = Upstream::start().await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        trusted: vec!["10.0.0.0/8"],
+        ..Setup::default()
+    })
+    .await;
     let echo = request(site.addr, "GET", "/echo", &[("X-Forwarded-For", "6.6.6.6")])
         .await
         .text()
         .to_ascii_lowercase();
-    assert!(echo.contains("x-forwarded-for: 127.0.0.1\r\n"), "{echo}");
+    assert!(
+        echo.lines()
+            .any(|line| line.trim_end() == "x-forwarded-for: 127.0.0.1"),
+        "{echo}"
+    );
     assert!(!echo.contains("6.6.6.6"));
     site.stop().await;
 
@@ -91,7 +101,33 @@ async fn the_forwarded_for_the_site_sees_is_the_real_peer_and_cannot_be_forged()
     .text()
     .to_ascii_lowercase();
     assert!(
-        echo.contains("x-forwarded-for: 203.0.113.5, 127.0.0.1\r\n"),
+        echo.lines()
+            .any(|line| line.trim_end() == "x-forwarded-for: 203.0.113.5, 127.0.0.1"),
+        "{echo}"
+    );
+    site.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_of_yours_in_front_that_was_not_named_still_hands_the_visitor_address_on() {
+    let upstream = Upstream::start().await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        ..Setup::default()
+    })
+    .await;
+    let echo = request(
+        site.addr,
+        "GET",
+        "/echo",
+        &[("X-Forwarded-For", "203.0.113.5")],
+    )
+    .await
+    .text()
+    .to_ascii_lowercase();
+    assert!(
+        echo.lines()
+            .any(|line| line.trim_end() == "x-forwarded-for: 203.0.113.5, 127.0.0.1"),
         "{echo}"
     );
     site.stop().await;

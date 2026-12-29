@@ -3,14 +3,16 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
-use hyper::body::{Frame, Incoming};
+use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -19,14 +21,15 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
+use tokio::time::Sleep;
 
 use crate::alert::Log;
 use crate::clients::{ClientId, Guard};
 use crate::page::{self, Status};
 use crate::peer::Proxies;
-use crate::trap::{Ask, Decision, Trap};
+use crate::trap::{Ask, Decision, Trap, is_internal};
 
 const LOCKED_DOWN: &str = "default-src 'none'; frame-ancestors 'none'";
 
@@ -43,6 +46,8 @@ pub struct Settings {
     pub response_time: Duration,
     pub connections: usize,
     pub connections_per_address: usize,
+    pub body_window: Duration,
+    pub body_min_rate: u64,
 }
 
 impl Default for Settings {
@@ -56,6 +61,8 @@ impl Default for Settings {
             response_time: Duration::from_secs(60),
             connections: 4096,
             connections_per_address: 128,
+            body_window: Duration::from_secs(30),
+            body_min_rate: 512,
         }
     }
 }
@@ -66,6 +73,8 @@ struct Gate {
     per_address: Mutex<HashMap<ClientId, usize>>,
     maximum_per_address: usize,
 }
+
+const SHARE_AFTER_THREE_QUARTERS: usize = 8;
 
 struct Permit {
     gate: Arc<Gate>,
@@ -93,7 +102,8 @@ impl Gate {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let count = table.entry(id).or_insert(0);
-        if *count >= self.maximum_per_address {
+        let crowded = self.total.load(Ordering::Acquire) * 4 > self.maximum * 3;
+        if *count >= self.maximum_per_address || (crowded && *count >= SHARE_AFTER_THREE_QUARTERS) {
             return None;
         }
         *count += 1;
@@ -125,7 +135,7 @@ struct State {
     trap: Arc<Trap>,
     settings: Settings,
     upstream: Option<Uri>,
-    client: Client<HttpConnector, Incoming>,
+    client: Client<HttpConnector, Paced>,
     log: Option<Arc<Log>>,
 }
 
@@ -202,15 +212,20 @@ pub async fn run(
                 }
             },
         };
-        let exempt = state.settings.proxies.trusts(peer.ip());
+        let proxies = &state.settings.proxies;
+        let exempt =
+            proxies.trusts(peer.ip()) || (proxies.trusted.is_empty() && is_internal(peer.ip()));
         let Some(permit) = gate.admit(peer.ip(), exempt) else {
             continue;
         };
+        let permit = Arc::new(permit);
         _ = stream.set_nodelay(true);
         let service_state = Arc::clone(&state);
+        let service_permit = Arc::clone(&permit);
         let service = service_fn(move |request| {
             let state = Arc::clone(&service_state);
-            async move { Ok::<_, Infallible>(handle(request, peer, &state).await) }
+            let permit = Arc::clone(&service_permit);
+            async move { Ok::<_, Infallible>(handle(request, peer, &state, &permit).await) }
         });
         let mut builder = http1::Builder::new();
         builder
@@ -236,7 +251,7 @@ pub async fn run(
     }
     drop(listener);
     _ = stop.send(true);
-    _ = tokio::time::timeout(Duration::from_secs(10), async {
+    _ = tokio::time::timeout(Duration::from_secs(5), async {
         while tasks.join_next().await.is_some() {}
     })
     .await;
@@ -279,7 +294,18 @@ fn closing(mut response: Response<Body>) -> Response<Body> {
     response
 }
 
-fn is_prefetch(headers: &HeaderMap) -> bool {
+fn is_uncounted(headers: &HeaderMap) -> bool {
+    let site = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok());
+    if site.is_some_and(|site| {
+        matches!(
+            site.trim().to_ascii_lowercase().as_str(),
+            "cross-site" | "same-site"
+        )
+    }) {
+        return true;
+    }
     let says = |name: &str, words: &[&str]| {
         headers.get_all(name).iter().any(|value| {
             value.to_str().is_ok_and(|text| {
@@ -298,6 +324,7 @@ async fn handle(
     request: Request<Incoming>,
     peer: SocketAddr,
     state: &Arc<State>,
+    permit: &Arc<Permit>,
 ) -> Response<Body> {
     let who = state.settings.proxies.resolve(peer.ip(), request.headers());
     let target = request.uri().path_and_query().map_or_else(
@@ -308,11 +335,11 @@ async fn handle(
         who,
         method: request.method().as_str(),
         target: &target,
-        prefetch: is_prefetch(request.headers()),
+        uncounted: is_uncounted(request.headers()),
     };
     match state.trap.decide(&ask, Instant::now()) {
         Decision::Pass => match &state.upstream {
-            Some(upstream) => forward(state, upstream, request, peer.ip()).await,
+            Some(upstream) => forward(state, upstream, request, peer.ip(), permit).await,
             None => plain(StatusCode::NOT_FOUND, "Not found\n"),
         },
         Decision::Refuse => {
@@ -320,7 +347,7 @@ async fn handle(
             let mut response = respond(
                 StatusCode::from_u16(status.code()).unwrap_or(StatusCode::FORBIDDEN),
                 "text/html; charset=utf-8",
-                state.trap.error_page(),
+                state.trap.error_page(who.address),
             );
             if status == Status::Unauthorized {
                 response.headers_mut().insert(
@@ -434,12 +461,16 @@ async fn forward(
     upstream: &Uri,
     mut request: Request<Incoming>,
     peer: IpAddr,
+    permit: &Arc<Permit>,
 ) -> Response<Body> {
     let upgrade = wants_upgrade(request.headers());
     let client_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
     let (mut parts, body) = request.into_parts();
+    strip_hop_by_hop(&mut parts.headers, upgrade);
+    let proxies = &state.settings.proxies;
+    let keeps_chain = proxies.trusts(peer) || (proxies.trusted.is_empty() && is_internal(peer));
     let mut chain = String::new();
-    if state.settings.proxies.trusts(peer) {
+    if keeps_chain {
         for value in parts.headers.get_all("x-forwarded-for") {
             if let Ok(text) = value.to_str() {
                 chain.push_str(text);
@@ -452,7 +483,6 @@ async fn forward(
     if let Ok(value) = HeaderValue::from_str(&chain) {
         parts.headers.insert("x-forwarded-for", value);
     }
-    strip_hop_by_hop(&mut parts.headers, upgrade);
     let path = parts
         .uri
         .path_and_query()
@@ -470,7 +500,16 @@ async fn forward(
     else {
         return plain(StatusCode::BAD_REQUEST, "Bad request\n");
     };
-    let mut outgoing = Request::new(body);
+    let done = Arc::new(Notify::new());
+    let too_slow = Arc::new(AtomicBool::new(false));
+    let paced = Paced::new(
+        body,
+        state.settings.body_window,
+        state.settings.body_min_rate,
+        Arc::clone(&done),
+        Arc::clone(&too_slow),
+    );
+    let mut outgoing = Request::new(paced);
     *outgoing.method_mut() = if parts.method == Method::CONNECT {
         Method::GET
     } else {
@@ -478,26 +517,36 @@ async fn forward(
     };
     *outgoing.uri_mut() = uri;
     *outgoing.headers_mut() = parts.headers;
-    let answer = tokio::time::timeout(
-        state.settings.upstream_timeout,
-        state.client.request(outgoing),
-    )
-    .await;
+    let sent = state.client.request(outgoing);
+    let mut sent = std::pin::pin!(sent);
+    let waited = async {
+        done.notified().await;
+        tokio::time::sleep(state.settings.upstream_timeout).await;
+    };
+    let answer = tokio::select! {
+        answer = &mut sent => Some(answer),
+        () = waited => None,
+    };
     let mut answer = match answer {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(_)) => return plain(StatusCode::BAD_GATEWAY, "Bad gateway\n"),
-        Err(_) => return plain(StatusCode::GATEWAY_TIMEOUT, "Gateway timeout\n"),
+        Some(Ok(answer)) => answer,
+        Some(Err(_)) if too_slow.load(Ordering::Acquire) => {
+            return closing(plain(StatusCode::REQUEST_TIMEOUT, "Request timeout\n"));
+        }
+        Some(Err(_)) => return plain(StatusCode::BAD_GATEWAY, "Bad gateway\n"),
+        None => return plain(StatusCode::GATEWAY_TIMEOUT, "Gateway timeout\n"),
     };
     let switching = upgrade && answer.status() == StatusCode::SWITCHING_PROTOCOLS;
     let upstream_upgrade = switching.then(|| hyper::upgrade::on(&mut answer));
     let (mut parts, body) = answer.into_parts();
     strip_hop_by_hop(&mut parts.headers, switching);
     if let (Some(client), Some(server)) = (client_upgrade, upstream_upgrade) {
+        let permit = Arc::clone(permit);
         tokio::spawn(async move {
             if let (Ok(client), Ok(server)) = (client.await, server.await) {
                 let (mut client, mut server) = (TokioIo::new(client), TokioIo::new(server));
                 _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
             }
+            drop(permit);
         });
     }
     let body = body
@@ -506,14 +555,89 @@ async fn forward(
     Response::from_parts(parts, body)
 }
 
-pub fn connection_room(wanted: usize, limits: &str) -> (usize, Option<u64>) {
-    let soft = limits.lines().find_map(|line| {
-        let rest = line.strip_prefix("Max open files")?;
-        rest.split_whitespace().next()?.parse::<u64>().ok()
-    });
+struct Paced {
+    inner: Incoming,
+    timer: Pin<Box<Sleep>>,
+    window: Duration,
+    minimum: u64,
+    received: u64,
+    done: Arc<Notify>,
+    too_slow: Arc<AtomicBool>,
+}
+
+impl Paced {
+    fn new(
+        inner: Incoming,
+        window: Duration,
+        rate: u64,
+        done: Arc<Notify>,
+        too_slow: Arc<AtomicBool>,
+    ) -> Self {
+        if inner.is_end_stream() {
+            done.notify_one();
+        }
+        Self {
+            inner,
+            timer: Box::pin(tokio::time::sleep(window)),
+            window,
+            minimum: rate.saturating_mul(window.as_secs().max(1)),
+            received: 0,
+            done,
+            too_slow,
+        }
+    }
+}
+
+impl HttpBody for Paced {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match Pin::new(&mut self.inner).poll_frame(context) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.received += data.len() as u64;
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(Box::new(error)))),
+            Poll::Ready(None) => {
+                self.done.notify_one();
+                Poll::Ready(None)
+            }
+            Poll::Pending => {
+                if self.timer.as_mut().poll(context).is_ready() {
+                    if self.received < self.minimum {
+                        self.too_slow.store(true, Ordering::Release);
+                        return Poll::Ready(Some(Err("the request body came too slowly".into())));
+                    }
+                    self.received = 0;
+                    let next = tokio::time::Instant::now() + self.window;
+                    self.timer.as_mut().reset(next);
+                    _ = self.timer.as_mut().poll(context);
+                }
+                Poll::Pending
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+pub fn connection_room(wanted: usize, soft: Option<u64>, behind: bool) -> (usize, Option<u64>) {
+    let per_visitor: u64 = if behind { 2 } else { 1 };
     match soft {
-        Some(soft) if soft < wanted as u64 + 64 => (
-            usize::try_from(soft.saturating_sub(64))
+        Some(soft) if soft < wanted as u64 * per_visitor + 64 => (
+            usize::try_from(soft.saturating_sub(64) / per_visitor)
                 .unwrap_or(0)
                 .max(16),
             Some(soft),
@@ -528,14 +652,11 @@ mod tests {
 
     #[test]
     fn the_connection_limit_stays_below_the_open_file_limit() {
-        let limits =
-            "Max cpu time   unlimited unlimited seconds\nMax open files   1024   524288   files\n";
-        assert_eq!(connection_room(4096, limits), (960, Some(1024)));
-        let roomy = "Max open files   1048576   1048576   files\n";
-        assert_eq!(connection_room(4096, roomy), (4096, None));
-        assert_eq!(connection_room(4096, "nothing here"), (4096, None));
-        let tiny = "Max open files   20   20   files\n";
-        assert_eq!(connection_room(4096, tiny), (16, Some(20)));
+        assert_eq!(connection_room(4096, Some(1024), false), (960, Some(1024)));
+        assert_eq!(connection_room(4096, Some(1024), true), (480, Some(1024)));
+        assert_eq!(connection_room(4096, Some(1_048_576), true), (4096, None));
+        assert_eq!(connection_room(4096, None, true), (4096, None));
+        assert_eq!(connection_room(4096, Some(20), false), (16, Some(20)));
     }
 
     #[test]

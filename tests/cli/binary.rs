@@ -170,9 +170,9 @@ fn check_shows_what_each_visitor_sees_and_only_the_agent_is_caught() {
         "person in a browser",
         "search crawler",
         "honest scanner (curl)",
-        "browser that prefetches",
+        "browser that prefetches, or a page of another site that loads the addresses",
         "uptime monitor and link preview",
-        "agent without permission",
+        "client that follows the bait and the note (an agent, or a person by hand)",
     ] {
         assert!(out.contains(name), "{name}\n{out}");
     }
@@ -211,20 +211,21 @@ fn check_reads_your_robots_file_and_your_page_and_fails_when_they_do_not_agree()
     assert_eq!(code(&good), 0, "{}", text(&good.stdout));
     let out = text(&good.stdout);
     assert!(
-        out.contains("robots.txt: forbids the bait for every crawler")
-            && out.contains("page: the hidden link is in the page")
+        out.contains(
+            "robots.txt: every crawler named in the file and the common ones are held off the bait"
+        ) && out.contains("page: the link is there and has the hidden attribute")
     );
 
     let other = env.path("robots-other.txt");
     fs::write(&other, "User-agent: *\nDisallow: /private/\n").unwrap();
     let bad = env.run(&["check", "--robots", other.to_str().unwrap()]);
     assert_eq!(code(&bad), 1);
-    assert!(text(&bad.stdout).contains("DOES NOT forbid"));
+    assert!(text(&bad.stdout).contains("DOES NOT hold off"));
 
     fs::write(&page, "<body>no link</body>").unwrap();
     let bad = env.run(&["check", "--page", page.to_str().unwrap()]);
     assert_eq!(code(&bad), 1);
-    assert!(text(&bad.stdout).contains("the hidden link is not in the page"));
+    assert!(text(&bad.stdout).contains("the hidden link is NOT in the page"));
 
     let missing = env.run(&["check", "--robots", "nowhere.txt"]);
     assert_eq!(code(&missing), 3);

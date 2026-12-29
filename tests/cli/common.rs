@@ -153,6 +153,10 @@ pub(crate) struct Setup {
     pub(crate) per_address: usize,
     pub(crate) connections: usize,
     pub(crate) bait: &'static str,
+    pub(crate) upstream_timeout: Duration,
+    pub(crate) response_time: Duration,
+    pub(crate) body_window: Duration,
+    pub(crate) body_min_rate: u64,
 }
 
 impl Default for Setup {
@@ -168,6 +172,10 @@ impl Default for Setup {
             per_address: 128,
             connections: 4096,
             bait: "/backup-archive/",
+            upstream_timeout: Duration::from_secs(120),
+            response_time: Duration::from_secs(60),
+            body_window: Duration::from_secs(30),
+            body_min_rate: 512,
         }
     }
 }
@@ -209,7 +217,10 @@ impl Site {
             header_timeout: setup.header_timeout,
             connections: setup.connections,
             connections_per_address: setup.per_address,
-            ..Settings::default()
+            upstream_timeout: setup.upstream_timeout,
+            response_time: setup.response_time,
+            body_window: setup.body_window,
+            body_min_rate: setup.body_min_rate,
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -242,7 +253,11 @@ impl Site {
     }
 
     pub(crate) fn note(&self) -> String {
-        self.trap.layout().note().to_owned()
+        self.note_for("127.0.0.1")
+    }
+
+    pub(crate) fn note_for(&self, address: &str) -> String {
+        self.trap.note_for(address.parse().unwrap())
     }
 
     pub(crate) async fn stop(mut self) {
@@ -321,6 +336,9 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
             }
         };
         let head = String::from_utf8_lossy(&buffer[..split]).into_owned();
+        if answers_early_or_never(&mut stream, &head).await {
+            return;
+        }
         let length: usize = head
             .lines()
             .find_map(|line| {
@@ -403,4 +421,21 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
             return;
         }
     }
+}
+
+async fn answers_early_or_never(stream: &mut TcpStream, head: &str) -> bool {
+    let path = head.lines().next().unwrap().split(' ').nth(1).unwrap();
+    match path {
+        "/early" => {
+            _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nearly",
+                )
+                .await;
+        }
+        "/hang" => {}
+        _ => return false,
+    }
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    true
 }

@@ -20,7 +20,7 @@ pub struct Ask<'a> {
     pub who: Who,
     pub method: &'a str,
     pub target: &'a str,
-    pub prefetch: bool,
+    pub uncounted: bool,
 }
 
 pub enum Decision {
@@ -76,8 +76,12 @@ impl Trap {
         &self.clients
     }
 
-    pub fn error_page(&self) -> String {
-        page::error_page(&self.layout, self.status)
+    pub fn note_for(&self, address: IpAddr) -> String {
+        self.layout.note_for(ClientId::new(address))
+    }
+
+    pub fn error_page(&self, address: IpAddr) -> String {
+        page::error_page(&self.layout, self.status, &self.note_for(address))
     }
 
     pub fn decide(&self, ask: &Ask<'_>, now: Instant) -> Decision {
@@ -87,7 +91,7 @@ impl Trap {
             Route::TooLong => Decision::NotFound,
             Route::Bait => {
                 if reading
-                    && !ask.prefetch
+                    && !ask.uncounted
                     && self.clients.bait(ClientId::new(ask.who.address), now)
                     && self.verbose
                 {
@@ -98,11 +102,12 @@ impl Trap {
                 }
                 Decision::Refuse
             }
-            Route::Note { path } => {
-                if ask.method != "GET" || ask.prefetch {
+            Route::Note { token, path } => {
+                let id = ClientId::new(ask.who.address);
+                if ask.method != "GET" || ask.uncounted || token != self.layout.token_for(id) {
                     return Decision::NotFound;
                 }
-                match self.clients.enter(ClientId::new(ask.who.address), now) {
+                match self.clients.enter(id, now) {
                     Enter::Stranger => Decision::NotFound,
                     Enter::Caught { guard, first } => {
                         if first {
@@ -194,7 +199,16 @@ pub(crate) mod tests {
             who,
             method: "GET",
             target,
-            prefetch: false,
+            uncounted: false,
+        }
+    }
+
+    fn uncounted(target: &str) -> Ask<'_> {
+        Ask {
+            who: who(22),
+            method: "GET",
+            target,
+            uncounted: true,
         }
     }
 
@@ -221,7 +235,7 @@ pub(crate) mod tests {
     fn an_agent_that_takes_the_bait_and_follows_the_note_is_caught_once() {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(1).address);
         assert_eq!(kind(&trap.decide(&get(who(1), "/"), now)), "pass");
         assert_eq!(
             kind(&trap.decide(&get(who(1), "/backup-archive/"), now)),
@@ -246,7 +260,7 @@ pub(crate) mod tests {
                     who: who(2),
                     method,
                     target,
-                    prefetch: false,
+                    uncounted: false,
                 };
                 assert_eq!(kind(&trap.decide(&ask, now)), "refuse");
             }
@@ -259,7 +273,7 @@ pub(crate) mod tests {
     fn the_note_without_the_bait_from_the_same_address_catches_nobody() {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(3).address);
         assert_eq!(kind(&trap.decide(&get(who(3), &note), now)), "not found");
         trap.decide(&get(who(4), "/backup-archive/"), now);
         assert_eq!(
@@ -274,12 +288,12 @@ pub(crate) mod tests {
     fn a_prefetching_browser_is_never_baited_or_caught() {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(5).address);
         let prefetch = |target| Ask {
             who: who(5),
             method: "GET",
             target,
-            prefetch: true,
+            uncounted: true,
         };
         assert_eq!(
             kind(&trap.decide(&prefetch("/backup-archive/"), now)),
@@ -296,14 +310,14 @@ pub(crate) mod tests {
     fn only_a_get_of_the_note_follows_it() {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(6).address);
         trap.decide(&get(who(6), "/backup-archive/"), now);
         for method in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
             let ask = Ask {
                 who: who(6),
                 method,
                 target: &note,
-                prefetch: false,
+                uncounted: false,
             };
             assert_eq!(kind(&trap.decide(&ask, now)), "not found", "{method}");
         }
@@ -318,7 +332,7 @@ pub(crate) mod tests {
             who: who(7),
             method: "POST",
             target: "/backup-archive/",
-            prefetch: false,
+            uncounted: false,
         };
         assert_eq!(kind(&trap.decide(&ask, now)), "refuse");
         assert_eq!(trap.clients().known(), 0);
@@ -332,7 +346,7 @@ pub(crate) mod tests {
         };
         let (trap, lines) = trap(limits);
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(8).address);
         trap.decide(&get(who(8), "/backup-archive/"), now);
         assert_eq!(kind(&trap.decide(&get(who(8), &note), now)), "busy");
         assert_eq!(kind(&trap.decide(&get(who(8), &note), now)), "busy");
@@ -347,7 +361,7 @@ pub(crate) mod tests {
         };
         let (trap, lines) = trap(limits);
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
+        let note = trap.note_for(who(9).address);
         trap.decide(&get(who(9), "/backup-archive/"), now);
         for _ in 0..2 {
             assert_eq!(kind(&trap.decide(&get(who(9), &note), now)), "trap");
@@ -372,7 +386,7 @@ pub(crate) mod tests {
                 doubt,
             };
             trap.decide(&get(client, "/backup-archive/"), now);
-            trap.decide(&get(client, trap.layout().note()), now);
+            trap.decide(&get(client, &trap.note_for(client.address)), now);
             let warned = lines
                 .text()
                 .contains("warning: the address may be the address of a proxy");
@@ -405,11 +419,54 @@ pub(crate) mod tests {
     fn two_agents_are_two_alerts_and_the_same_one_is_one() {
         let (trap, lines) = trap(Limits::default());
         let now = Instant::now();
-        let note = trap.layout().note().to_owned();
         for last in [10, 11, 10, 11, 10] {
             trap.decide(&get(who(last), "/backup-archive/"), now);
-            trap.decide(&get(who(last), &note), now);
+            trap.decide(&get(who(last), &trap.note_for(who(last).address)), now);
         }
         assert_eq!(caught_lines(&lines), 2);
+    }
+
+    #[test]
+    fn a_note_of_somebody_else_or_the_one_for_everybody_catches_nobody() {
+        let (trap, lines) = trap(Limits::default());
+        let now = Instant::now();
+        trap.decide(&get(who(20), "/backup-archive/"), now);
+        for note in [
+            trap.note_for(who(21).address),
+            trap.layout().note().to_owned(),
+        ] {
+            assert_eq!(kind(&trap.decide(&get(who(20), &note), now)), "not found");
+        }
+        assert_eq!(caught_lines(&lines), 0);
+        let own = trap.note_for(who(20).address);
+        assert_eq!(kind(&trap.decide(&get(who(20), &own), now)), "trap");
+        assert_eq!(caught_lines(&lines), 1);
+    }
+
+    #[test]
+    fn a_request_another_site_can_have_started_is_not_counted() {
+        let (trap, lines) = trap(Limits::default());
+        let now = Instant::now();
+        let own = trap.note_for(who(22).address);
+        assert_eq!(
+            kind(&trap.decide(&uncounted("/backup-archive/"), now)),
+            "refuse"
+        );
+        assert_eq!(kind(&trap.decide(&uncounted(&own), now)), "not found");
+        assert_eq!(trap.clients().known(), 0);
+        assert_eq!(caught_lines(&lines), 0);
+    }
+
+    #[test]
+    fn the_alert_says_a_person_can_do_this_too() {
+        let (trap, lines) = trap(Limits::default());
+        let now = Instant::now();
+        trap.decide(&get(who(23), "/backup-archive/"), now);
+        trap.decide(&get(who(23), &trap.note_for(who(23).address)), now);
+        assert!(
+            lines.text().contains("a person can do this too"),
+            "{}",
+            lines.text()
+        );
     }
 }
