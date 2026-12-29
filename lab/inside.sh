@@ -173,6 +173,7 @@ ok "the agents were in the trap" '[ "$(cat "$L"/agents/*.out | awk '"'"'$1==200{
 median=$(printf '%s\n' "${connsamples[@]}" | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}')
 echo "info  connections to the trap port at the samples: most $maxconns (it counts the ones being refused too), median $median"
 ok "the trap holds 64 connections at the most (median of the samples: $median)" '[ "$median" -le 64 ]'
+stop_all
 echo "info  log of gluepit after all of it: $(stat -c %s "$L/b.err") bytes, $(wc -l <"$L/b.err") lines"
 ok "gluepit logged at most 120 alerts in each minute, nothing per request, and said how many it held back" '[ "$(count ": caught " "$L/b.err")" -ge 200 ] && [ "$(count ": caught " "$L/b.err")" -le 230 ] && [ "$(count "were not written to the log" "$L/b.err")" -ge 1 ] && [ "$(wc -l <"$L/b.err")" -lt 250 ]'
 ok "nginx logged none of the trapped requests (access_log off in the file)" '[ "$(stat -c %s "$L/a.log")" = "$log_before" ]'
