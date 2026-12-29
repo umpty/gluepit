@@ -4,8 +4,6 @@
 
 Protects your own website: it leads an AI agent that probes the site without permission into an endless trap, and tells you the agent's address.
 
-Not released yet.
-
 gluepit protects the site you name and nothing else. It waits: it reaches out to nothing but the webhook you name, and it blocks nothing. It shows invented folders to a caught client only, and nothing else of your site is changed. A person, a search crawler, a link preview, an uptime monitor and an honest scanner are not caught. One thing can look the same as an agent, and you have to know it: a person who types the hidden address and then follows the note by hand is caught too, and an address can be shared (an office, a mobile provider). Look before you block.
 
 ## Install and update
@@ -95,7 +93,7 @@ The line `proxy_set_header X-Forwarded-For $remote_addr;` in that file is the st
 
 With `--trusted-proxy` the site gets the address of each visitor in `X-Forwarded-For` and gluepit counts each visitor by its own address. Without it a private or local peer is taken as one server for all visitors: no limit per address is used for it, the site still gets the chain of addresses (a private client that connects directly can add its own to it), and every alert says that the address may not be the visitor's. The start line and `check` say so too.
 
-In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete, for a form as for a chunked upload. A visitor who stops reading a large answer is let go after 15 minutes in which nothing more could be sent to it, or after 60 seconds when three quarters of the places are taken. A slow reader that goes on is not cut. `nginx-front.conf` passes websocket upgrades and server-sent events (it turns buffering off and allows an hour of silence).
+In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete, for a form as for a chunked upload. A visitor who stops reading a large answer is let go after 15 minutes in which nothing more could be sent to it, or after 60 seconds when three quarters of the places are taken. A visitor who connects while three quarters of the places are taken gets the short limit of 60 seconds for that whole connection, and one that connects earlier keeps the long one. A slow reader that goes on is not cut. `nginx-front.conf` passes websocket upgrades and server-sent events (it turns buffering off and allows an hour of silence).
 
 ### A site gluepit does not sit in front of
 
