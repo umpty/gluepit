@@ -45,4 +45,5 @@ One object per line. The caught ones are alerts as above. With `--all` the other
 | `bait.html` | the hidden link to add to a page of your site |
 | `error.html` | the error page with the note, for a server that sends it itself |
 | `nginx.conf`, `caddy.conf` | send the bait folder to `gluepit serve` on 127.0.0.1:8099, and clear the headers that a visitor could use to choose its address. They go inside the `server` block or the site block |
+| `nginx-front.conf`, `caddy-front.conf` | for gluepit in front of a site: send everything to `gluepit serve --upstream` on 127.0.0.1:8080, write the address of the visitor in `X-Forwarded-For`, send the mark that tells gluepit the server does so, and clear the other client address headers |
 | `nginx-static.conf`, `caddy-static.conf` | answer the bait folder with the error page, for `gluepit watch` |

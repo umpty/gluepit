@@ -17,18 +17,21 @@ const CLEARED: [&str; 6] = [
     "X-Cluster-Client-IP",
 ];
 
+fn lines_for(each: impl Fn(&str) -> String) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for name in CLEARED {
+        _ = out.write_str(&each(name));
+    }
+    out
+}
+
 fn nginx_clears() -> String {
-    CLEARED
-        .iter()
-        .map(|name| format!("    proxy_set_header {name} \"\";\n"))
-        .collect()
+    lines_for(|name| format!("    proxy_set_header {name} \"\";\n"))
 }
 
 fn caddy_clears() -> String {
-    CLEARED
-        .iter()
-        .map(|name| format!("        header_up -{name}\n"))
-        .collect()
+    lines_for(|name| format!("        header_up -{name}\n"))
 }
 
 pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {

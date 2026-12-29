@@ -68,7 +68,7 @@ Three things go on your site, all in `gluepit-files/`:
 
 ### Beside your web server (recommended)
 
-Your server sends only the bait folder to gluepit. When gluepit stops, the site stays up and only the bait answers 502. `nginx.conf` and `caddy.conf` are the lines for that. They go inside the `server` block of nginx, or the site block of Caddy, not in the main configuration:
+Your server sends only the bait folder to gluepit. When gluepit stops, the site stays up and only the bait answers 502. Behind a CDN? Set the real address in nginx first: see [Behind a CDN or a proxy](#behind-a-cdn-or-a-proxy). `nginx.conf` and `caddy.conf` are the lines for that. They go inside the `server` block of nginx, or the site block of Caddy, not in the main configuration:
 
 ```sh
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1
@@ -78,15 +78,24 @@ Caddy with `try_files` (a site of one page) answers the bait folder with the hom
 
 ### In front of your site
 
-gluepit answers the bait and hands every other request to your site, over plain http. Put it behind the server that ends TLS and name that server, or every visitor has one address:
+gluepit answers the bait and hands every other request to your site, over plain http. Put it behind the server that ends TLS, and let that server write the address of the visitor. `init` makes the file for it, `nginx-front.conf` or `caddy-front.conf`, and gluepit has to be named as the place it sends everything to:
+
+```nginx
+server {
+    listen 443 ssl;
+    include /etc/nginx/gluepit/nginx-front.conf;
+}
+```
 
 ```sh
 gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:3000 --trusted-proxy 127.0.0.1
 ```
 
-With `--trusted-proxy` the site gets the address of each visitor in `X-Forwarded-For` and gluepit counts each visitor by its own address. Without it a private or local peer is taken as one server for all visitors: no limit per address is used for it, the site still gets the chain of addresses, and every alert says that the address may be a proxy's. The start line and `check` say so too.
+The line `proxy_set_header X-Forwarded-For $remote_addr;` in that file is the step that matters. Without it a plain `proxy_pass` hands on whatever the client wrote, and the client chooses the address that is reported. The file also sends a mark that only your server and gluepit know: when a connection from the server you named comes without it, the alert says that the server in front may not set the address.
 
-In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete.
+With `--trusted-proxy` the site gets the address of each visitor in `X-Forwarded-For` and gluepit counts each visitor by its own address. Without it a private or local peer is taken as one server for all visitors: no limit per address is used for it, the site still gets the chain of addresses (a private client that connects directly can add its own to it), and every alert says that the address may not be the visitor's. The start line and `check` say so too.
+
+In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete, for a form as for a chunked upload. A visitor who stops reading a large answer is let go after 60 seconds without progress.
 
 ### A site gluepit does not sit in front of
 
@@ -114,6 +123,8 @@ A client is caught only when it asked for the hidden folder that robots.txt forb
 - A request for the note without the bait from the same address gets a 404.
 - Two people behind one address: the second needs the note too.
 
+An agent that changes its address between the bait and the note is missed: the note is made for the address that asked.
+
 Not excluded: a curious person who types the bait address and follows the note by hand. The alert says so ("a person can do this too"), and gluepit never calls the client a bot or an attacker as a fact. An address can be shared, so blocking it can hit others.
 
 Each of these is a test, and the lab runs them with a real Chromium, curl, wget, nginx and Caddy. The error page holds nothing of your site: it is the same for every request apart from the note.
@@ -138,7 +149,7 @@ Measured in a Debian container with 3 processors and 2 GB, nginx in front, with 
 
 | | |
 |---|---|
-| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen. In a soak of 10 minutes with 100 clients: 6.8 MiB after 30 seconds, 7.8 MiB after 7 minutes, the same at 10 |
+| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen; about 25 MiB when the table of 50,000 clients is full (measured by the reviewer, not in the lab). In a soak of 10 minutes with 100 clients: 6.8 MiB after 30 seconds, 7.8 MiB after 7 minutes, the same at 10 |
 | Open files | 10 idle, 74 with 64 connections held, 10 again afterwards. Besides the sockets only the log |
 | Written to disk | its log lines only: 24 KiB for 100 clients. At most 120 alert lines a minute, the rest is counted |
 | Sent | 110 KB a second with the 64 connections full, 2 MiB at most to one client |
@@ -183,7 +194,7 @@ server {
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1
 ```
 
-In front of a site, name the CDN as well as the server in front of gluepit: `--trusted-proxy 127.0.0.1 --trusted-proxy 203.0.113.0/24`.
+In front of a site, name the CDN as well as the server in front of gluepit: `--trusted-proxy 127.0.0.1 --trusted-proxy 203.0.113.0/24`. A request that carries a sign of a CDN (`CF-Ray`, `CDN-Loop`, `Via`) makes the alert careful: a client that forges one only gets a more careful alert.
 
 `--client-header NAME` reads one header, for example `CF-Connecting-IP`, from the connections of trusted proxies. It is safe only when nobody can reach your server around the CDN: a client that does can choose the address in the alert.
 
@@ -197,7 +208,7 @@ In front of a site, name the CDN as well as the server in front of gluepit: `--t
 | `--key-file` | default: `gluepit/key` under `$XDG_CONFIG_HOME`, or `~/.config` (`~/Library/Application Support` on macOS) |
 | `--status` | `403` or `401` for the error page |
 | `--listen` | default `127.0.0.1:8080` |
-| `--max-connections`, `--max-connections-per-address` | 4096 and 128. The second does not hold for a trusted proxy |
+| `--max-connections`, `--max-connections-per-address` | 4096 and 128. The second does not hold for a trusted proxy. When three quarters of the places are taken, an address that holds 8 gets no more, so an office behind one address feels it first |
 
 When the open file limit is lower than the connections asked for, gluepit says so and takes fewer.
 
