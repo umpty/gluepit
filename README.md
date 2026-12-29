@@ -134,11 +134,11 @@ A caught client is held to a limit on everything it can use up, and then gets a 
 
 Only a client that took the bait gets into the trap. gluepit holds at most 50,000 clients, an IPv6 network counts as one client, and it holds nothing on disk.
 
-Measured in a Debian container with 3 processors and 2 GB, nginx in front, with the default limits. 100 agents with two connections each, then 150 more, for three minutes; and a second run of 12 minutes with 100 agents:
+Measured in a Debian container with 3 processors and 2 GB, nginx in front, with the default limits. 100 agents with two connections each, then 150 more, for three minutes; and a second run of 10 minutes with 100 agents:
 
 | | |
 |---|---|
-| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen. In the soak of 12 minutes with 100 clients: 6.2 MiB after 30 seconds, 8.1 MiB after 10 minutes, 7.8 MiB after 12 |
+| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen. In a soak of 10 minutes with 100 clients: 6.8 MiB after 30 seconds, 7.8 MiB after 7 minutes, the same at 10 |
 | Open files | 10 idle, 74 with 64 connections held, 10 again afterwards. Besides the sockets only the log |
 | Written to disk | its log lines only: 24 KiB for 100 clients. At most 120 alert lines a minute, the rest is counted |
 | Sent | 110 KB a second with the 64 connections full, 2 MiB at most to one client |
