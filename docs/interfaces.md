@@ -14,7 +14,7 @@ One alert per client address. It holds the address and what the client did, and 
 | `address_source` | `connection` (the address of the connection), `forwarded-for` (from a header of a trusted proxy) or `log` (from an access log, `watch`) |
 | `did` | what the client did, as two sentences: asked for the hidden path that robots.txt forbids, followed the note in the error page |
 | `caveat` | `a person can do this too: look before you block` |
-| `warning` | `null`, or a sentence saying the address may be the address of a proxy |
+| `warning` | `null`, or a sentence saying the address may not be the visitor's: a proxy or a CDN, or a server in front that does not set it |
 | `text` | one line for chat tools that show a `text` field |
 
 The log line is `gluepit: caught ADDRESS (SOURCE address): ...`. When the webhook is full or past 30 a minute the same line says `not sent to the webhook` and why. Every output goes through one place that writes control and invisible characters out.

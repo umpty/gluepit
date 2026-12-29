@@ -389,7 +389,7 @@ pub(crate) mod tests {
             trap.decide(&get(client, &trap.note_for(client.address)), now);
             let warned = lines
                 .text()
-                .contains("warning: the address may be the address of a proxy");
+                .contains("warning: the address may not be the visitor's");
             assert_eq!(warned, expected);
         }
     }
