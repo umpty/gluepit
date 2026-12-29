@@ -304,3 +304,99 @@ async fn one_address_cannot_take_the_last_quarter_of_the_places() {
     drop(held);
     site.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_with_a_length_gets_its_gateway_timeout_too() {
+    let upstream = Upstream::start().await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        upstream_timeout: Duration::from_millis(500),
+        ..Setup::default()
+    })
+    .await;
+    let started = std::time::Instant::now();
+    let mut stream = TcpStream::connect(site.addr).await.unwrap();
+    stream
+        .write_all(
+            b"POST /hang HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 4\r\n\r\nuser",
+        )
+        .await
+        .unwrap();
+    let mut buffer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(6), stream.read_to_end(&mut buffer))
+        .await
+        .expect("no answer: the time for the site never started")
+        .ok();
+    assert!(String::from_utf8_lossy(&buffer).starts_with("HTTP/1.1 504"));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    site.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_who_stops_reading_a_large_answer_is_let_go() {
+    let upstream = Upstream::start().await;
+    let site = Site::start(Setup {
+        upstream: Some(upstream.addr),
+        write_timeout: Duration::from_secs(1),
+        ..Setup::default()
+    })
+    .await;
+    let mut stream = TcpStream::connect(site.addr).await.unwrap();
+    stream
+        .write_all(b"GET /huge HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut first = [0u8; 1024];
+    assert!(stream.read(&mut first).await.unwrap() > 0);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut total = 0usize;
+    let mut chunk = vec![0u8; 65536];
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "still being sent after {total} bytes");
+    assert!(total < 100 * 1024 * 1024, "{total} bytes were still sent");
+    site.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_in_front_that_does_not_set_the_address_is_told_in_the_alert() {
+    let site = Site::start(Setup {
+        trusted: vec!["127.0.0.1"],
+        require_mark: true,
+        ..Setup::default()
+    })
+    .await;
+    let forged = [("X-Forwarded-For", "8.8.8.8")];
+    let page = request(site.addr, "GET", "/backup-archive/", &forged).await;
+    assert_eq!(page.status, 403);
+    request(site.addr, "GET", &site.note_for("8.8.8.8"), &forged).await;
+    let alerts = site.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].contains("warning: the address may not be the visitor's"),
+        "{alerts:?}"
+    );
+    assert!(alerts[0].contains("the server in front does not set it"));
+
+    let mark = site.mark();
+    let sent = [
+        ("X-Forwarded-For", "203.0.113.9"),
+        ("X-Gluepit-Front", mark.as_str()),
+    ];
+    request(site.addr, "GET", "/backup-archive/", &sent).await;
+    request(site.addr, "GET", &site.note_for("203.0.113.9"), &sent).await;
+    let alerts = site.alerts();
+    assert_eq!(alerts.len(), 2);
+    assert!(
+        alerts[1].contains("caught 203.0.113.9") && !alerts[1].contains("warning"),
+        "{alerts:?}"
+    );
+    site.stop().await;
+}

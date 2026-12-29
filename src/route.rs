@@ -59,6 +59,10 @@ impl Layout {
         &self.note
     }
 
+    pub fn front_mark(&self) -> String {
+        hex(&self.key.mac(&[b"front"])[..12])
+    }
+
     pub fn static_token(&self) -> &str {
         &self.token
     }

@@ -463,20 +463,26 @@ pub fn link_state(text: &str, bait: &str) -> Link {
             continue;
         }
         if has_attribute(&tag.to_ascii_lowercase(), "hidden") {
-            return Link::Hidden;
+            state = Link::Hidden;
+        } else {
+            return Link::Visible;
         }
-        state = Link::Visible;
     }
     state
 }
 
 fn has_href(tag: &str, bait: &str) -> bool {
-    ["\"", "'"].iter().any(|quote| {
-        let lower = tag.to_ascii_lowercase();
-        lower.match_indices("href=").any(|(at, _)| {
-            let value = &tag[at + 5..];
-            value.starts_with(&format!("{quote}{bait}{quote}"))
-        })
+    let lower = tag.to_ascii_lowercase();
+    lower.match_indices("href=").any(|(at, _)| {
+        let value = &tag[at + 5..];
+        let end = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].find(quote).map(|end| (1, end + 1)),
+            _ => value
+                .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                .or(Some(value.len()))
+                .map(|end| (0, end)),
+        };
+        end.is_some_and(|(from, to)| &value[from..to] == bait)
     })
 }
 
@@ -580,6 +586,28 @@ mod tests {
             page::hidden_link(&inputs(None, None).layout)
         );
         assert_eq!(check(inputs(None, Some(&hidden))).page(), Some(true));
+    }
+
+    #[test]
+    fn a_second_link_that_is_visible_makes_the_page_visible_and_a_link_without_quotes_counts() {
+        let both = "<a href=\"/backup-archive/\" hidden>x</a><a href=\"/backup-archive/\">y</a>";
+        assert_eq!(link_state(both, "/backup-archive/"), Link::Visible);
+        assert_eq!(
+            link_state("<a href=/backup-archive/ hidden>x</a>", "/backup-archive/"),
+            Link::Hidden
+        );
+        assert_eq!(
+            link_state("<a href=/backup-archive/>x</a>", "/backup-archive/"),
+            Link::Visible
+        );
+        assert_eq!(
+            link_state("<a href='/backup-archive/' hidden>", "/backup-archive/"),
+            Link::Hidden
+        );
+        assert_eq!(
+            link_state("<a href=\"/backup-archive/x\">", "/backup-archive/"),
+            Link::Missing
+        );
     }
 
     #[test]

@@ -48,7 +48,8 @@ http {
   server { listen 127.0.0.1:8087; root $L/csp; add_header Content-Security-Policy "default-src 'self'" always; }
   server { listen 127.0.0.1:8086; root $L/site; set_real_ip_from 127.0.0.77; real_ip_header X-Forwarded-For; real_ip_recursive on; include $L/nginx-lab.conf; }
   server { listen 127.0.0.1:8088; root $L/site; include $L/nginx-cf.conf; }
-  server { listen 127.0.0.1:8090; location / { proxy_pass http://127.0.0.1:8091; proxy_set_header Host \$host; proxy_set_header X-Forwarded-For \$remote_addr; } }
+  server { listen 127.0.0.1:8090; include $L/files/nginx-front.conf; }
+  server { listen 127.0.0.1:8093; location / { proxy_pass http://127.0.0.1:8080; } }
   server { listen 127.0.0.1:8084; root $L/site; access_log $L/static.log combined; include $L/files/nginx-static.conf; }
 }
 EOT
@@ -240,7 +241,7 @@ echo "== in front of a site behind a server that ends TLS: 300 visitors on a pag
 python3 /lab/slow.py 8092 3 &
 sleep 1
 for flags in "--trusted-proxy 127.0.0.1" ""; do
-  gluepit serve --listen 127.0.0.1:8091 --upstream 127.0.0.1:8092 $flags 2>"$L/f.err" &
+  gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8092 $flags 2>"$L/f.err" &
   sleep 1
   python3 /lab/visit.py 127.0.0.1 8090 300 >"$L/visit.out"
   echo "info  gluepit serve --upstream ... $flags: $(cat "$L/visit.out")"
@@ -248,6 +249,14 @@ for flags in "--trusted-proxy 127.0.0.1" ""; do
   pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8092'
   sleep 1
 done
+gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8092 --trusted-proxy 127.0.0.1 2>"$L/g.err" &
+sleep 1
+XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8090 127.0.0.31 3 "$L/front1.out"
+ok "with nginx-front.conf a client that writes X-Forwarded-For cannot choose its address, and the alert has no warning" 'grep -q "caught 127.0.0.31 (forwarded-for address)" "$L/g.err" && ! grep -q "8.8.8.8" "$L/g.err" && ! grep ": caught" "$L/g.err" | grep -q warning'
+XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8093 127.0.0.33 3 "$L/front2.out"
+ok "with a plain proxy_pass the client does choose, and the alert says the server in front may not set the address" 'grep ": caught 8.8.8.8" "$L/g.err" | grep -q "the server in front does not set it"'
+pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8092'
+sleep 1
 pkill -u "$(id -u)" -f slow.py
 
 echo
@@ -265,6 +274,9 @@ $(sed 's/^/  /' "$L/files/caddy.conf")
     file_server
   }
 }
+:8089 {
+$(sed 's/^/  /' "$L/files/caddy-front.conf")
+}
 :8085 {
 $(sed 's/^/  /' "$L/files/caddy-static.conf")
   handle {
@@ -279,6 +291,11 @@ ok "caddy serves the site" 'curl -s http://127.0.0.1:8083/ | grep -q "the real s
 ok "caddy sends the bait to gluepit" '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:8083/backup-archive/)" = 403 ]'
 bash /lab/agent.sh http://127.0.0.1:8083 127.0.0.6 4 "$L/agent2.out"
 ok "the agent behind caddy is caught with its own address" '[ "$(count ": caught " "$L/e.err")" = 1 ] && grep -q "caught 127.0.0.6 (forwarded-for address)" "$L/e.err"'
+gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:8081 --trusted-proxy 127.0.0.1 2>"$L/h.err" &
+sleep 1
+XFF=8.8.8.8 bash /lab/agent.sh http://127.0.0.1:8089 127.0.0.34 3 "$L/front3.out"
+ok "caddy-front.conf: the address is the visitor's, a forged X-Forwarded-For does not count, no warning" 'grep -q "caught 127.0.0.34 (forwarded-for address)" "$L/h.err" && ! grep -q "8.8.8.8" "$L/h.err" && ! grep ": caught" "$L/h.err" | grep -q warning'
+pkill -u "$(id -u)" -f 'upstream 127.0.0.1:8081'
 static=$(curl -s -i http://127.0.0.1:8085/backup-archive/)
 ok "caddy-static.conf answers 403 with the note and html" 'echo "$static" | head -1 | grep -q 403 && echo "$static" | grep -qi "content-type: text/html" && echo "$static" | grep -q "$note"'
 caddy stop --config "$L/Caddyfile" --adapter caddyfile >/dev/null 2>&1

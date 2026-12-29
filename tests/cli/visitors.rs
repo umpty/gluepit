@@ -233,7 +233,7 @@ async fn an_agent_that_follows_the_bait_and_then_the_note_is_caught_once_and_goe
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(alerts[0].contains("caught 127.0.0.1 (connection address)"));
     assert!(alerts[0].contains("asked for the hidden path that robots.txt forbids, then followed the note in the error page"));
-    assert!(alerts[0].contains("warning: the address may be the address of a proxy"));
+    assert!(alerts[0].contains("warning: the address may not be the visitor's"));
     let again = agent_follows_the_note(site.addr, 3).await;
     assert_eq!(again.len(), 4);
     assert_eq!(site.alerts().len(), 1);

@@ -65,6 +65,7 @@ impl Cidr {
 pub struct Proxies {
     pub trusted: Vec<Cidr>,
     pub header: Option<String>,
+    pub marker: Option<String>,
 }
 
 impl Proxies {
@@ -73,14 +74,24 @@ impl Proxies {
     }
 
     pub fn resolve(&self, peer: IpAddr, headers: &HeaderMap) -> Who {
+        let cdn_sign = ["cdn-loop", "cf-ray", "via"]
+            .iter()
+            .any(|name| headers.contains_key(*name));
         let direct = Who {
             address: peer,
             source: Source::Connection,
-            doubt: self.trusts(peer) || is_internal(peer),
+            doubt: self.trusts(peer) || is_internal(peer) || cdn_sign,
         };
         if !self.trusts(peer) {
             return direct;
         }
+        let marked = self.marker.as_deref().is_none_or(|marker| {
+            headers
+                .get(FRONT_MARK)
+                .and_then(|value| value.to_str().ok())
+                == Some(marker)
+        });
+        let doubt = cdn_sign || !marked;
         if let Some(name) = &self.header {
             let values = headers.get_all(name.as_str());
             let mut seen = values.iter();
@@ -93,7 +104,7 @@ impl Proxies {
                     Some(address) => Who {
                         address,
                         source: Source::ForwardedFor,
-                        doubt: false,
+                        doubt,
                     },
                     None => direct,
                 };
@@ -114,13 +125,15 @@ impl Proxies {
                 return Who {
                     address,
                     source: Source::ForwardedFor,
-                    doubt: false,
+                    doubt,
                 };
             }
         }
         direct
     }
 }
+
+pub const FRONT_MARK: &str = "x-gluepit-front";
 
 fn parse_address(text: &str) -> Option<IpAddr> {
     if let Ok(address) = text.parse::<IpAddr>() {
@@ -150,6 +163,7 @@ mod tests {
         Proxies {
             trusted: trusted.iter().map(|text| text.parse().unwrap()).collect(),
             header: header.map(str::to_owned),
+            marker: None,
         }
     }
 
@@ -274,5 +288,40 @@ mod tests {
             named.resolve(ip("10.0.0.1"), &fallback).address,
             ip("203.0.113.80")
         );
+    }
+
+    #[test]
+    fn a_trusted_server_that_does_not_send_the_mark_may_not_set_the_address() {
+        let mut named = proxies(&["10.0.0.0/8"], None);
+        named.marker = Some("secret-mark".to_owned());
+        let forged = headers(&[("x-forwarded-for", "8.8.8.8")]);
+        let who = named.resolve(ip("10.0.0.1"), &forged);
+        assert_eq!((who.address, who.doubt), (ip("8.8.8.8"), true));
+        let wrong = headers(&[("x-forwarded-for", "8.8.8.8"), ("x-gluepit-front", "guess")]);
+        assert!(named.resolve(ip("10.0.0.1"), &wrong).doubt);
+        let marked = headers(&[
+            ("x-forwarded-for", "203.0.113.4"),
+            ("x-gluepit-front", "secret-mark"),
+        ]);
+        let who = named.resolve(ip("10.0.0.1"), &marked);
+        assert_eq!((who.address, who.doubt), (ip("203.0.113.4"), false));
+    }
+
+    #[test]
+    fn a_sign_of_a_cdn_makes_the_alert_careful() {
+        let named = proxies(&["10.0.0.0/8"], None);
+        for sign in ["cf-ray", "cdn-loop", "via"] {
+            let sent = headers(&[("x-forwarded-for", "203.0.113.4"), (sign, "1")]);
+            assert!(named.resolve(ip("10.0.0.1"), &sent).doubt, "{sign}");
+            let direct = Proxies::default();
+            assert!(
+                direct
+                    .resolve(ip("198.51.100.4"), &headers(&[(sign, "1")]))
+                    .doubt,
+                "{sign}"
+            );
+        }
+        let plain = headers(&[("x-forwarded-for", "203.0.113.4")]);
+        assert!(!named.resolve(ip("10.0.0.1"), &plain).doubt);
     }
 }

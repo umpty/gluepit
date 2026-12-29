@@ -48,6 +48,7 @@ pub struct Settings {
     pub connections_per_address: usize,
     pub body_window: Duration,
     pub body_min_rate: u64,
+    pub write_timeout: Duration,
 }
 
 impl Default for Settings {
@@ -63,6 +64,7 @@ impl Default for Settings {
             connections_per_address: 128,
             body_window: Duration::from_secs(30),
             body_min_rate: 512,
+            write_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -220,6 +222,9 @@ pub async fn run(
         };
         let permit = Arc::new(permit);
         _ = stream.set_nodelay(true);
+        let mut stream = tokio_io_timeout::TimeoutStream::new(stream);
+        stream.set_write_timeout(Some(state.settings.write_timeout));
+        let stream = Box::pin(stream);
         let service_state = Arc::clone(&state);
         let service_permit = Arc::clone(&permit);
         let service = service_fn(move |request| {
@@ -600,6 +605,9 @@ impl HttpBody for Paced {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
                     self.received += data.len() as u64;
+                }
+                if self.inner.is_end_stream() {
+                    self.done.notify_one();
                 }
                 Poll::Ready(Some(Ok(frame)))
             }

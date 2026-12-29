@@ -56,7 +56,10 @@ stops. With --upstream gluepit sits in front: it forwards every other request
 to your site over plain http and changes nothing in it except the
 X-Forwarded-For header, and when gluepit stops the site is gone. Only HTTP/1.1
 is spoken: put it behind the server that ends TLS, and name that server with
---trusted-proxy, or all visitors are one address.
+--trusted-proxy, or all visitors are one address. That server must write
+X-Forwarded-For itself, as the files nginx-front.conf and caddy-front.conf made
+by init do. Without it a client chooses its address; gluepit sees that the
+server did not send the mark of those files and the alert says so.
 
 The client address is the address of the connection. Behind a CDN or a proxy
 that is the address of the proxy: name it with --trusted-proxy and gluepit
@@ -418,14 +421,16 @@ fn private_file(path: &Path) -> Result<String, Failure> {
         .map_err(|error| message(&error))
 }
 
+pub fn limit_to_ask_for(current: Option<u64>, maximum: Option<u64>) -> Option<u64> {
+    let wanted = maximum.map_or(1_048_576, |maximum| maximum.min(1_048_576));
+    current.filter(|current| *current < wanted).map(|_| wanted)
+}
+
 #[cfg(unix)]
 fn file_limit() -> Option<u64> {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     let before = getrlimit(Resource::Nofile);
-    let wanted = before
-        .maximum
-        .map_or(1_048_576, |maximum| maximum.min(1_048_576));
-    if before.current.is_some_and(|current| current < wanted) {
+    if let Some(wanted) = limit_to_ask_for(before.current, before.maximum) {
         for candidate in [wanted, 10_240] {
             let raised = Rlimit {
                 current: Some(candidate),
@@ -507,6 +512,7 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
         proxies: Proxies {
             trusted: serve.trusted_proxy.clone(),
             header: serve.client_header.clone(),
+            marker: Some(layout.front_mark()),
         },
         drip: serve.drip,
         connections,
@@ -531,31 +537,40 @@ fn serve_command(serve: &Serve, err: &mut impl Write) -> Result<u8, Failure> {
             _ = writeln!(err, "gluepit: listening on {address}, {target}");
             _ = writeln!(err, "gluepit: bait {}, error page {}", layout.bait(), status(serve.common.status).code());
             if serve.trusted_proxy.is_empty() {
-                _ = writeln!(err, "gluepit: no trusted proxy named: the address of a visitor is the address of the connection. A local or private peer is taken as one server for all visitors, so no limit per address is used for it and the alert says the address may be a proxy's. Name your TLS server, web server or CDN with --trusted-proxy");
+                _ = writeln!(err, "gluepit: no trusted proxy named: the address of a visitor is the address of the connection. A local or private peer is taken as one server for all visitors, so no limit per address is used for it and the alert says the address may be a proxy's. Name your TLS server, web server or CDN with --trusted-proxy. Behind a CDN? Set the real address in nginx first: README, Behind a CDN");
             }
         }
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(server::run(listener, trap, settings, Some(log), async move {
             _ = receiver.await;
         }));
-        let mut server = server;
-        let (code, finished) = tokio::select! {
-            code = signals.wait() => {
-                _ = writeln!(err, "gluepit: stopping on signal {}", code - 128);
-                _ = sender.send(());
-                (code, (&mut server).await)
-            }
-            finished = &mut server => (FAILED, finished),
-        };
+        let finished = supervise(signals.wait(), server, sender, err).await;
         notifier.finish(Duration::from_secs(5));
-        match finished {
-            Ok(Ok(())) if code == FAILED => Err(Failure::new(FAILED, "the server stopped by itself")),
-            Ok(Ok(())) => Ok(code),
-            Ok(Err(error)) => Err(Failure::new(FAILED, error.to_string())),
-            Err(error) => Err(Failure::new(FAILED, error.to_string())),
-        }
+        finished
     })?;
     Ok(code)
+}
+
+async fn supervise(
+    signal: impl Future<Output = u8>,
+    mut server: tokio::task::JoinHandle<io::Result<()>>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    err: &mut impl Write,
+) -> Result<u8, Failure> {
+    let (code, finished) = tokio::select! {
+        code = signal => {
+            _ = writeln!(err, "gluepit: stopping on signal {}", code - 128);
+            _ = stop.send(());
+            (code, (&mut server).await)
+        }
+        finished = &mut server => (FAILED, finished),
+    };
+    match finished {
+        Ok(Ok(())) if code == FAILED => Err(Failure::new(FAILED, "the server stopped by itself")),
+        Ok(Ok(())) => Ok(code),
+        Ok(Err(error)) => Err(Failure::new(FAILED, error.to_string())),
+        Err(error) => Err(Failure::new(FAILED, error.to_string())),
+    }
 }
 
 #[cfg(unix)]
@@ -699,5 +714,42 @@ fn check_command(check: &Check, out: &mut impl Write) -> Result<u8, Failure> {
 impl From<KeyError> for Failure {
     fn from(error: KeyError) -> Self {
         Self::new(FAILED, error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use super::*;
+
+    #[test]
+    fn the_limit_is_raised_to_the_hard_one_and_not_lowered() {
+        assert_eq!(limit_to_ask_for(Some(256), Some(16_384)), Some(16_384));
+        assert_eq!(limit_to_ask_for(Some(256), None), Some(1_048_576));
+        assert_eq!(
+            limit_to_ask_for(Some(256), Some(5_000_000)),
+            Some(1_048_576)
+        );
+        assert_eq!(limit_to_ask_for(Some(16_384), Some(16_384)), None);
+        assert_eq!(limit_to_ask_for(None, Some(16_384)), None);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_ends_by_itself_is_an_error_and_a_signal_is_its_code() {
+        let (stop, _) = tokio::sync::oneshot::channel();
+        let ended = tokio::spawn(async { Ok(()) });
+        let mut err = Vec::new();
+        let result = supervise(pending(), ended, stop, &mut err).await;
+        assert!(matches!(result, Err(failure) if failure.message.contains("stopped by itself")));
+
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(async move {
+            _ = stopped.await;
+            Ok(())
+        });
+        let result = supervise(async { 143 }, serving, stop, &mut err).await;
+        assert!(matches!(result, Ok(143)));
+        assert!(String::from_utf8_lossy(&err).contains("stopping on signal 15"));
     }
 }

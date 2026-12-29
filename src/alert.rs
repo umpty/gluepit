@@ -31,8 +31,7 @@ impl Source {
     }
 }
 
-pub const PROXY_WARNING: &str =
-    "the address may be the address of a proxy: no trusted proxy was named for this connection";
+pub const PROXY_WARNING: &str = "the address may not be the visitor's: it may be the address of a proxy or a CDN, or the server in front does not set it";
 
 #[derive(Debug, Clone)]
 pub struct Alert {
@@ -383,7 +382,7 @@ mod tests {
         assert_eq!(value["did"].as_array().unwrap().len(), 2);
         assert!(value["warning"].is_null());
         let line = alert(Source::Connection, Some(PROXY_WARNING)).line();
-        assert!(line.contains("warning: the address may be the address of a proxy"));
+        assert!(line.contains("warning: the address may not be the visitor's"));
         assert_eq!(Source::Log.name(), "log");
     }
 

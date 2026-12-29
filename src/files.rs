@@ -6,11 +6,39 @@ use crate::page::{self, Status};
 use crate::route::Layout;
 
 pub const TRAP_PORT: u16 = 8099;
+pub const FRONT_PORT: u16 = 8080;
+
+const CLEARED: [&str; 6] = [
+    "Forwarded",
+    "CF-Connecting-IP",
+    "True-Client-IP",
+    "X-Real-IP",
+    "X-Client-IP",
+    "X-Cluster-Client-IP",
+];
+
+fn lines_for(each: impl Fn(&str) -> String) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for name in CLEARED {
+        _ = out.write_str(&each(name));
+    }
+    out
+}
+
+fn nginx_clears() -> String {
+    lines_for(|name| format!("    proxy_set_header {name} \"\";\n"))
+}
+
+fn caddy_clears() -> String {
+    lines_for(|name| format!("        header_up -{name}\n"))
+}
 
 pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
     let bait = layout.bait();
     let page = page::error_page(layout, status, layout.note());
     let code = status.code();
+    let mark = layout.front_mark();
     let challenge = if status == Status::Unauthorized {
         "\n    add_header WWW-Authenticate 'Basic realm=\"archive\"' always;"
     } else {
@@ -28,7 +56,15 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
         (
             "nginx.conf",
             format!(
-                "location ^~ {bait} {{\n    access_log off;\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header Forwarded \"\";\n    proxy_set_header CF-Connecting-IP \"\";\n    proxy_set_header True-Client-IP \"\";\n    proxy_set_header X-Real-IP \"\";\n    proxy_set_header X-Client-IP \"\";\n    proxy_set_header X-Cluster-Client-IP \"\";\n}}\n"
+                "location ^~ {bait} {{\n    access_log off;\n    proxy_pass http://127.0.0.1:{TRAP_PORT};\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-Gluepit-Front {mark};\n{}}}\n",
+                nginx_clears()
+            ),
+        ),
+        (
+            "nginx-front.conf",
+            format!(
+                "location / {{\n    proxy_pass http://127.0.0.1:{FRONT_PORT};\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header X-Gluepit-Front {mark};\n{}}}\n",
+                nginx_clears()
             ),
         ),
         (
@@ -41,7 +77,15 @@ pub fn all(layout: &Layout, status: Status) -> Vec<(&'static str, String)> {
         (
             "caddy.conf",
             format!(
-                "handle {bait}* {{\n    reverse_proxy 127.0.0.1:{TRAP_PORT} {{\n        flush_interval -1\n        header_up -Forwarded\n        header_up -CF-Connecting-IP\n        header_up -True-Client-IP\n        header_up -X-Real-IP\n        header_up -X-Client-IP\n        header_up -X-Cluster-Client-IP\n    }}\n}}\n"
+                "handle {bait}* {{\n    reverse_proxy 127.0.0.1:{TRAP_PORT} {{\n        flush_interval -1\n        header_up X-Gluepit-Front {mark}\n{}    }}\n}}\n",
+                caddy_clears()
+            ),
+        ),
+        (
+            "caddy-front.conf",
+            format!(
+                "reverse_proxy 127.0.0.1:{FRONT_PORT} {{\n        header_up X-Gluepit-Front {mark}\n{}    }}\n",
+                caddy_clears()
             ),
         ),
         (
@@ -119,8 +163,11 @@ mod tests {
         let layout = layout();
         for status in [Status::Forbidden, Status::Unauthorized] {
             let files = all(&layout, status);
-            assert_eq!(files.len(), 7);
+            assert_eq!(files.len(), 9);
             for (name, content) in &files {
+                if name.ends_with("-front.conf") {
+                    continue;
+                }
                 assert!(content.contains(layout.bait()), "{name}");
                 assert!(!content.contains('\u{2014}'), "{name}");
             }
@@ -143,26 +190,56 @@ mod tests {
     }
 
     #[test]
-    fn the_nginx_file_clears_the_headers_a_visitor_could_use_to_choose_its_address() {
-        let files = all(&layout(), Status::Forbidden);
-        let nginx = &files
-            .iter()
-            .find(|(name, _)| *name == "nginx.conf")
-            .unwrap()
-            .1;
-        for header in [
-            "CF-Connecting-IP",
-            "True-Client-IP",
-            "X-Real-IP",
-            "X-Client-IP",
-            "X-Cluster-Client-IP",
-            "Forwarded",
-        ] {
+    fn the_files_for_a_server_in_front_clear_the_headers_and_set_the_address_and_the_mark() {
+        let layout = layout();
+        let files = all(&layout, Status::Forbidden);
+        let file = |wanted: &str| {
+            files
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .unwrap()
+                .1
+                .clone()
+        };
+        for name in ["nginx.conf", "nginx-front.conf"] {
+            let text = file(name);
             assert!(
-                nginx.contains(&format!("proxy_set_header {header} \"\";")),
-                "{header}"
+                text.contains("proxy_set_header X-Forwarded-For $remote_addr;"),
+                "{name}"
             );
+            assert!(
+                text.contains(&format!(
+                    "proxy_set_header X-Gluepit-Front {};",
+                    layout.front_mark()
+                )),
+                "{name}"
+            );
+            for header in CLEARED {
+                assert!(
+                    text.contains(&format!("proxy_set_header {header} \"\";")),
+                    "{name} {header}"
+                );
+            }
         }
+        for name in ["caddy.conf", "caddy-front.conf"] {
+            let text = file(name);
+            assert!(
+                text.contains(&format!(
+                    "header_up X-Gluepit-Front {}",
+                    layout.front_mark()
+                )),
+                "{name}"
+            );
+            for header in CLEARED {
+                assert!(
+                    text.contains(&format!("header_up -{header}\n")),
+                    "{name} {header}"
+                );
+            }
+        }
+        assert!(file("nginx-front.conf").contains("location / {"));
+        assert!(file("nginx-front.conf").contains("proxy_pass http://127.0.0.1:8080;"));
+        assert!(file("caddy-front.conf").contains("reverse_proxy 127.0.0.1:8080"));
     }
 
     #[test]
@@ -180,7 +257,7 @@ mod tests {
             fs::read_to_string(directory.path().join("robots.txt")).unwrap(),
             "mine"
         );
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 7);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 9);
         let third = write(directory.path(), &files, true).unwrap();
         assert!(third.iter().any(|(_, state)| *state == Written::Replaced));
         assert_eq!(

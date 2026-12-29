@@ -15,7 +15,28 @@ struct Running {
 
 impl Running {
     fn start(env: &Env, args: &[&str], envs: &[(&str, &str)]) -> Self {
+        Self::start_with(env, args, envs, None)
+    }
+
+    fn start_with(env: &Env, args: &[&str], envs: &[(&str, &str)], files: Option<u32>) -> Self {
         let mut command = env.command(&[&["serve", "--listen", "127.0.0.1:0"][..], args].concat());
+        if let Some(files) = files {
+            let program = command.get_program().to_owned();
+            let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+            let mut shell = Command::new("sh");
+            shell
+                .arg("-c")
+                .arg(format!("ulimit -S -n {files}; exec \"$0\" \"$@\""))
+                .arg(program)
+                .args(arguments);
+            shell.current_dir(env.path("."));
+            for (name, value) in command.get_envs() {
+                if let Some(value) = value {
+                    shell.env(name, value);
+                }
+            }
+            command = shell;
+        }
         for (name, value) in envs {
             command.env(name, value);
         }
@@ -107,7 +128,18 @@ impl Running {
             .args([format!("-{signal}"), self.child.id().to_string()])
             .status()
             .unwrap();
-        self.child.wait().unwrap().code()
+        let deadline = std::time::Instant::now() + Duration::from_secs(25);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            if std::time::Instant::now() > deadline {
+                self.child.kill().unwrap();
+                self.child.wait().unwrap();
+                panic!("the server did not stop within 25 seconds of SIG{signal}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
@@ -298,4 +330,18 @@ fn a_closed_terminal_stops_it_with_a_word_and_129() {
     let server = Running::start(&env, &[], &[]);
     let code = server.stop("HUP");
     assert_eq!(code, Some(129));
+}
+
+#[test]
+fn a_low_open_file_limit_is_raised_at_the_start() {
+    let env = Env::new();
+    env.init();
+    let server = Running::start_with(&env, &[], &[], Some(256));
+    assert_eq!(server.get("/").0, 404);
+    let lines: Vec<String> = std::iter::from_fn(|| server.lines.try_recv().ok()).collect();
+    assert!(
+        !lines.iter().any(|line| line.contains("open file limit")),
+        "{lines:?}"
+    );
+    server.stop("TERM");
 }

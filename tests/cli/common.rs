@@ -157,6 +157,8 @@ pub(crate) struct Setup {
     pub(crate) response_time: Duration,
     pub(crate) body_window: Duration,
     pub(crate) body_min_rate: u64,
+    pub(crate) write_timeout: Duration,
+    pub(crate) require_mark: bool,
 }
 
 impl Default for Setup {
@@ -176,6 +178,8 @@ impl Default for Setup {
             response_time: Duration::from_secs(60),
             body_window: Duration::from_secs(30),
             body_min_rate: 512,
+            write_timeout: Duration::from_secs(60),
+            require_mark: false,
         }
     }
 }
@@ -192,6 +196,7 @@ impl Site {
     pub(crate) async fn start(setup: Setup) -> Self {
         let key = Key::from_bytes(KEY);
         let layout = Layout::new(setup.bait, &key).unwrap();
+        let mark = setup.require_mark.then(|| layout.front_mark());
         let log = Capture::default();
         let notifier = Arc::new(Notifier::new(Some(Log::new(log.clone())), None));
         let trap = Arc::new(Trap::new(
@@ -212,6 +217,7 @@ impl Site {
             proxies: Proxies {
                 trusted,
                 header: setup.header.map(str::to_owned),
+                marker: mark,
             },
             drip: setup.drip,
             header_timeout: setup.header_timeout,
@@ -221,6 +227,7 @@ impl Site {
             response_time: setup.response_time,
             body_window: setup.body_window,
             body_min_rate: setup.body_min_rate,
+            write_timeout: setup.write_timeout,
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -241,6 +248,10 @@ impl Site {
             stop: Some(stop),
             handle: Some(handle),
         }
+    }
+
+    pub(crate) fn mark(&self) -> String {
+        self.trap.layout().front_mark()
     }
 
     pub(crate) fn alerts(&self) -> Vec<String> {
@@ -387,8 +398,8 @@ async fn upstream_connection(mut stream: TcpStream, seen: Arc<Mutex<Vec<Seen>>>)
             "/missing" => stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone").await,
             "/error" => stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 3\r\n\r\nbad").await,
             "/chunked" => stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").await,
-            "/big" => {
-                let size = 5 * 1024 * 1024;
+            "/big" | "/huge" => {
+                let size = if path == "/huge" { 128 * 1024 * 1024 } else { 5 * 1024 * 1024 };
                 let mut result = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").as_bytes()).await;
                 let block = vec![b'x'; 65536];
                 for _ in 0..size / block.len() {
