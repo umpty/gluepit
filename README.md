@@ -91,11 +91,11 @@ server {
 gluepit serve --listen 127.0.0.1:8080 --upstream 127.0.0.1:3000 --trusted-proxy 127.0.0.1
 ```
 
-The line `proxy_set_header X-Forwarded-For $remote_addr;` in that file is the step that matters. Without it a plain `proxy_pass` hands on whatever the client wrote, and the client chooses the address that is reported. The file also sends a mark that only your server and gluepit know: when a connection from the server you named comes without it, the alert says that the server in front may not set the address.
+The line `proxy_set_header X-Forwarded-For $remote_addr;` in that file is the step that matters. Without it a plain `proxy_pass` hands on whatever the client wrote, and the client chooses the address that is reported. The file also sends a mark that only your server and gluepit know (gluepit takes it off before a request goes on to your site): when a connection from the server you named comes without it, the alert says that the server in front may not set the address.
 
 With `--trusted-proxy` the site gets the address of each visitor in `X-Forwarded-For` and gluepit counts each visitor by its own address. Without it a private or local peer is taken as one server for all visitors: no limit per address is used for it, the site still gets the chain of addresses (a private client that connects directly can add its own to it), and every alert says that the address may not be the visitor's. The start line and `check` say so too.
 
-In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete, for a form as for a chunked upload. A visitor who stops reading a large answer is let go after 60 seconds without progress.
+In front, gluepit is a single point: when it stops, the site is gone with it. It changes nothing of your site's traffic except the `X-Forwarded-For` header. Only HTTP/1.1 is spoken, websocket upgrades pass. A request body must keep coming (at least 512 bytes a second over 30 seconds), so an honest upload of any length finishes and a client that sends a byte now and then is cut. The time for the answer of your site, 120 seconds, starts when the request is complete, for a form as for a chunked upload. A visitor who stops reading a large answer is let go after 15 minutes in which nothing more could be sent to it, or after 60 seconds when three quarters of the places are taken. A slow reader that goes on is not cut. `nginx-front.conf` passes websocket upgrades and server-sent events (it turns buffering off and allows an hour of silence).
 
 ### A site gluepit does not sit in front of
 
@@ -194,7 +194,7 @@ server {
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1
 ```
 
-In front of a site, name the CDN as well as the server in front of gluepit: `--trusted-proxy 127.0.0.1 --trusted-proxy 203.0.113.0/24`. A request that carries a sign of a CDN (`CF-Ray`, `CDN-Loop`, `Via`) makes the alert careful: a client that forges one only gets a more careful alert.
+In front of a site the same holds: set the CDN in nginx with `set_real_ip_from` as above, because `nginx-front.conf` writes the address that nginx itself sees; naming the CDN in `--trusted-proxy` does not find the visitor with that file. A request that carries a sign of a CDN (`CF-Ray`, `CDN-Loop`, `Via`) makes the alert careful (a `Via` that your own server adds, as current Caddy does, is ignored when the mark of the files is right): a client that forges one only gets a more careful alert.
 
 `--client-header NAME` reads one header, for example `CF-Connecting-IP`, from the connections of trusted proxies. It is safe only when nobody can reach your server around the CDN: a client that does can choose the address in the alert.
 

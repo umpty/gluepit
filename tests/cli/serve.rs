@@ -345,3 +345,36 @@ fn a_low_open_file_limit_is_raised_at_the_start() {
     );
     server.stop("TERM");
 }
+
+#[test]
+fn serve_knows_the_mark_that_init_wrote_into_the_files_for_a_server_in_front() {
+    let env = Env::new();
+    env.init();
+    let file = fs::read_to_string(env.path("gluepit-files/nginx-front.conf")).unwrap();
+    let mark = file
+        .split("X-Gluepit-Front ")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .unwrap()
+        .to_owned();
+    let server = Running::start(&env, &["--drip", "0s", "--trusted-proxy", "127.0.0.1"], &[]);
+    for (last, header) in [
+        (1, "X-Forwarded-For: 203.0.113.1\r\n".to_owned()),
+        (
+            2,
+            format!("X-Forwarded-For: 203.0.113.2\r\nX-Gluepit-Front: {mark}\r\n"),
+        ),
+    ] {
+        let (_, page) = server.get_with("/backup-archive/", &header);
+        let start = page.rfind("/backup-archive/").unwrap();
+        let end = page[start..]
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap();
+        let note = page[start..start + end].to_owned();
+        assert_eq!(server.get_with(&note, &header).0, 200, "{last}");
+        let line = server.line_with(&format!("caught 203.0.113.{last} "));
+        let warned = line.contains("the server in front does not set it");
+        assert_eq!(warned, last == 1, "{line}");
+    }
+    server.stop("TERM");
+}

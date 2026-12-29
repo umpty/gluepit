@@ -74,9 +74,11 @@ impl Proxies {
     }
 
     pub fn resolve(&self, peer: IpAddr, headers: &HeaderMap) -> Who {
-        let cdn_sign = ["cdn-loop", "cf-ray", "via"]
+        let strong_sign = ["cdn-loop", "cf-ray"]
             .iter()
             .any(|name| headers.contains_key(*name));
+        let direct_cdn = strong_sign || headers.contains_key("via");
+        let cdn_sign = direct_cdn;
         let direct = Who {
             address: peer,
             source: Source::Connection,
@@ -91,7 +93,8 @@ impl Proxies {
                 .and_then(|value| value.to_str().ok())
                 == Some(marker)
         });
-        let doubt = cdn_sign || !marked;
+        let marked_by_us = marked && self.marker.is_some();
+        let doubt = strong_sign || (cdn_sign && !marked_by_us) || !marked;
         if let Some(name) = &self.header {
             let values = headers.get_all(name.as_str());
             let mut seen = values.iter();
@@ -305,6 +308,26 @@ mod tests {
         ]);
         let who = named.resolve(ip("10.0.0.1"), &marked);
         assert_eq!((who.address, who.doubt), (ip("203.0.113.4"), false));
+    }
+
+    #[test]
+    fn a_via_that_the_server_in_front_adds_itself_is_no_sign_when_the_mark_is_right() {
+        let mut named = proxies(&["10.0.0.0/8"], None);
+        named.marker = Some("secret-mark".to_owned());
+        let honest = headers(&[
+            ("x-forwarded-for", "203.0.113.4"),
+            ("x-gluepit-front", "secret-mark"),
+            ("via", "1.1 Caddy"),
+        ]);
+        assert!(!named.resolve(ip("10.0.0.1"), &honest).doubt);
+        let cf = headers(&[
+            ("x-forwarded-for", "203.0.113.4"),
+            ("x-gluepit-front", "secret-mark"),
+            ("cf-ray", "1"),
+        ]);
+        assert!(named.resolve(ip("10.0.0.1"), &cf).doubt);
+        let unmarked = headers(&[("x-forwarded-for", "203.0.113.4"), ("via", "1.1 Caddy")]);
+        assert!(named.resolve(ip("10.0.0.1"), &unmarked).doubt);
     }
 
     #[test]
