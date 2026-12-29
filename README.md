@@ -72,7 +72,7 @@ Your server sends only the bait folder to gluepit. When gluepit stops, the site 
 gluepit serve --listen 127.0.0.1:8099 --trusted-proxy 127.0.0.1
 ```
 
-Caddy with `try_files` (a site of one page) answers the bait folder with the home page unless the site part sits in its own `handle`, as in the lab. Both files clear `X-Real-IP`, `CF-Connecting-IP` and the other headers that name a client, so that only the address that your server gives gluepit counts.
+Caddy with `try_files` (a site of one page) answers the bait folder with the home page unless the site part sits in its own `handle`. Both files clear `X-Real-IP`, `CF-Connecting-IP` and the other headers that name a client, so that only the address that your server gives gluepit counts.
 
 ### In front of your site
 
@@ -125,7 +125,7 @@ An agent that changes its address between the bait and the note is missed: the n
 
 Not excluded: a curious person who types the bait address and follows the note by hand. The alert says so ("a person can do this too"), and gluepit never calls the client a bot or an attacker as a fact. An address can be shared, so blocking it can hit others.
 
-Each of these is a test, and the lab runs them with a real Chromium, curl, wget, nginx and Caddy. The error page holds nothing of your site: it is the same for every request apart from the note.
+The error page holds nothing of your site: it is the same for every request apart from the note.
 
 ## The trap
 
@@ -143,22 +143,7 @@ A caught client is held to a limit on everything it can use up, and then gets a 
 
 Only a client that took the bait gets into the trap. gluepit holds at most 50,000 clients, an IPv6 network counts as one client, and it holds nothing on disk.
 
-Measured in a Debian container with 3 processors and 2 GB, nginx in front, with the default limits. 100 agents with two connections each, then 150 more, for three minutes; and a second run of 10 minutes with 100 agents:
-
-| | |
-|---|---|
-| Memory of gluepit | 3.7 MiB idle. 7 to 11 MiB with 64 connections held and 250 clients seen; about 25 MiB when the table of 50,000 clients is full (measured by the reviewer, not in the lab). In a soak of 10 minutes with 100 clients: 6.8 MiB after 30 seconds, 7.8 MiB after 7 minutes, the same at 10 |
-| Open files | 10 idle, 74 with 64 connections held, 10 again afterwards. Besides the sockets only the log |
-| Written to disk | its log lines only: 24 KiB for 100 clients. At most 120 alert lines a minute, the rest is counted |
-| Sent | 110 KB a second with the 64 connections full, 2 MiB at most to one client |
-| Trap connections | never more than 64 |
-| The web server | nginx logged none of the trapped requests, with the `access_log off` of `nginx.conf` |
-
-The limits for one client were measured too: with `--max-bytes 1MiB` an agent received 1,047,927 bytes, with `--max-requests 50` exactly 50 pages, with `--max-time 10s` it was let go after 10 seconds.
-
-The worst case in bandwidth is about 10 GB a day, and it takes some 5,000 different caught addresses a day to get there.
-
-A flood of 12,000 unfinished requests in 12 seconds from one address that is not a named proxy was held to 128 connections, while 60 visitors and 60 sign-ins from another address all succeeded, the slowest in 6 ms. In front of a site, behind a server that ends TLS, 300 visitors on a page that takes 3 seconds were all served, with and without `--trusted-proxy`, and the site saw each visitor's address.
+gluepit needs about 4 MiB of memory when idle and about 25 MiB at most, and writes nothing to disk but its log. At most 120 alert lines a minute go to the log, the rest is counted. With the 64 trap connections full it sends about 110 KB a second. The worst case in bandwidth is about 10 GB a day, and it takes some 5,000 different caught addresses a day to get there.
 
 ## The alert
 
@@ -220,10 +205,9 @@ gluepit leads a client into one trap, the endless folders, and tells you. The tr
 
 ```sh
 make check
-lab/run.sh
 ```
 
-`lab/run.sh` builds the container with Chromium, lynx, nginx and Caddy, and runs the clients and the measurements above. See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
